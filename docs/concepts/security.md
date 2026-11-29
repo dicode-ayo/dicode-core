@@ -745,9 +745,11 @@ denies everything dangerous, so the floor is fail-closed even if unconfigured.
   `/` itself (`/var`, `/var/lib`, `/private`); the docker/podman control
   sockets (by subtree **and** case-insensitive basename: `docker_engine`, or
   any `*.sock` name containing `docker` or `podman`, such as Docker Desktop's
-  `docker.raw.sock`) and the per-user engine directories (`~/.docker`,
-  `~/Library/Containers/com.docker.docker`, `~/.local/share/containers`,
-  `~/.config/containers`); on a Windows daemon, any source with a `pipe` path
+  `docker.raw.sock`) and the per-user engine directories under `/home/<user>` or
+  `/Users/<user>` (`.docker`, `Library/Containers/com.docker.docker`,
+  `.local/share/containers`, `.local/share/docker`, `.config/containers`,
+  `.colima`, `.rd`, `.lima`) and their parents below the home directory (a
+  whole home-directory mount is not caught; use `allowed_volume_roots`); on a Windows daemon, any source with a `pipe` path
   segment; any source that passes through a symlink (or, on Windows, a
   junction) whose target does not exist, since the engine would create it;
   and all relative sources.
@@ -763,7 +765,7 @@ denies everything dangerous, so the floor is fail-closed even if unconfigured.
 - Windows drive-letter bind-mount sources (`C:\Users\x:/data`,
   `C:/Users/x:/data`). A `C:\` prefix is always a drive path. A `C:/` prefix is
   one only when another `:` follows it, and, off Windows, that third field is
-  just a mount-option field (no `/` or `\`, such as `ro` or `rw,Z`). So the policy
+  not just a mount-option field (no `/` or `\`, such as `ro` or `rw,Z`). So the policy
   treats `x:/data` and, on a Linux/macOS daemon, `x:/data:ro` as the named
   volume `x` (an engine may still reject a one-letter volume name), while
   `C:/Users/x:/data` is a host path, never a named volume `C`. On a Windows
@@ -773,8 +775,9 @@ denies everything dangerous, so the floor is fail-closed even if unconfigured.
   `/host_mnt/c/…` — which are
   treated as the drive path `C:\…` and denied the same way — and their
   parents (`/mnt`, `/mnt/host`, `/host_mnt`, `/run/desktop/mnt/host`, `/`)
-  and anything under `/mnt/wsl` (Docker Desktop's bind-mount staging), which
-  are denied even under an allowed POSIX root.
+  and anything under those dirs or `/mnt/wsl` (Docker Desktop's bind-mount
+  staging) that is not a drive alias, which are denied even under an allowed
+  POSIX root. POSIX sources containing `\` are denied on a Windows daemon.
 - Drive-relative sources (`C:foo:/data`, `C::/data`) on every OS.
 - On a Windows daemon, every other source starting with `//` or `\\` (UNC
   shares, `//./pipe/docker_engine`), even under an allowed root.

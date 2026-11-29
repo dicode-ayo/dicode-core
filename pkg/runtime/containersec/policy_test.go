@@ -948,3 +948,62 @@ func TestValidate_DriveSourceThroughDanglingLink(t *testing.T) {
 		}
 	}
 }
+
+func TestValidate_EngineHomeDirsAnchoredToHome(t *testing.T) {
+	for _, goos := range []string{"linux", "darwin"} {
+		t.Run(goos, func(t *testing.T) {
+			withHostOS(t, goos)
+			for _, v := range []string{
+				"/Users/me/Library/Containers:/c",
+				"/Users/me/Library:/l",
+				"/home/u/.local/share:/s",
+				"/home/u/.local:/s",
+				"/home/u/.config:/c",
+				"/home/u/.local/share/docker:/d",
+				"/Users/me/.colima/default:/c",
+				"/Users/me/.rd:/r",
+				"/Users/me/.lima:/l",
+			} {
+				if err := Validate(&task.DockerConfig{Volumes: []string{v}}, Policy{}); err == nil {
+					t.Errorf("%q must be denied", v)
+				}
+			}
+			for _, v := range []string{
+				"/srv/app/.docker/nginx.conf:/etc/nginx/nginx.conf",
+				"/home/u/projects/app/.docker:/d",
+				"/home/u/projects:/p",
+				"/Users/me/code:/c",
+			} {
+				if err := Validate(&task.DockerConfig{Volumes: []string{v}}, Policy{}); err != nil {
+					t.Errorf("%q rejected: %v", v, err)
+				}
+			}
+		})
+	}
+}
+
+func TestValidate_WindowsHostDriveMountDirChildren(t *testing.T) {
+	withHostOS(t, "windows")
+	for _, v := range []string{
+		"/mnt/host/wsl/docker-desktop-bind-mounts/x:/x",
+		"/run/desktop/mnt/host/wsl/Ubuntu:/x",
+		"/host_mnt/wsl:/x",
+	} {
+		for _, root := range []string{"/", "/mnt", "/run"} {
+			if err := Validate(&task.DockerConfig{Volumes: []string{v}}, Policy{AllowedVolumeRoots: []string{root}}); err == nil {
+				t.Errorf("%q admitted under POSIX root %q on a Windows daemon", v, root)
+			}
+		}
+	}
+}
+
+func TestValidate_WindowsHostBackslashInPOSIXSource(t *testing.T) {
+	withHostOS(t, "windows")
+	for _, v := range []string{`/\\server\share:/s`, `/\\.\pipe\docker_engine:/p`, `/c\Windows:/w`} {
+		for _, p := range []Policy{{}, {AllowedVolumeRoots: []string{"/"}}} {
+			if err := Validate(&task.DockerConfig{Volumes: []string{v}}, p); err == nil {
+				t.Errorf("%q admitted with policy %+v on a Windows daemon", v, p)
+			}
+		}
+	}
+}

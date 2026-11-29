@@ -231,6 +231,9 @@ func checkVolume(spec string, p Policy) string {
 		return fmt.Sprintf("docker.volumes source %q is a relative host path; bind-mount sources must be absolute", src)
 	}
 
+	if hostOS == "windows" && strings.Contains(src, `\`) {
+		return fmt.Sprintf("docker.volumes source %q mixes a POSIX path with backslashes; such sources are denied on a Windows daemon", src)
+	}
 	cleaned := path.Clean(src)
 	if drive, ok := driveAlias(cleaned); ok {
 		return checkDriveVolume(src, drive, p)
@@ -307,15 +310,36 @@ func checkSensitivePOSIX(src, cand string) string {
 	return ""
 }
 
-// engineStateSegments are per-user directories holding engine sockets and
-// state: ~/.docker/run (Docker Desktop), ~/Library/Containers/com.docker.docker,
-// ~/.local/share/containers and ~/.config/containers (podman).
-var engineStateSegments = []string{"/.docker/", "/com.docker.docker/", "/.local/share/containers/", "/.config/containers/"}
+// engineHomeDirs are per-user directories, relative to a home directory,
+// that hold engine sockets and state: Docker Desktop, rootless docker,
+// podman, Colima, Rancher Desktop and Lima.
+var engineHomeDirs = []string{
+	".docker",
+	"Library/Containers/com.docker.docker",
+	".local/share/containers",
+	".local/share/docker",
+	".config/containers",
+	".colima",
+	".rd",
+	".lima",
+}
 
+// homeRe splits a path under /home/<user> or /Users/<user> into the home
+// directory and the rest.
+var homeRe = regexp.MustCompile(`^(/(?:home|users)/[^/]+)(/.*)?$`)
+
+// inEngineStateDir reports whether the lower-cased path p is, or is a strict
+// parent below the home directory of, a per-user engine directory. The home
+// directory itself is not matched.
 func inEngineStateDir(p string) bool {
-	lp := strings.ToLower(p) + "/"
-	for _, seg := range engineStateSegments {
-		if strings.Contains(lp, seg) {
+	m := homeRe.FindStringSubmatch(strings.ToLower(p))
+	if m == nil || m[2] == "" {
+		return false
+	}
+	lp := m[1] + m[2]
+	for _, d := range engineHomeDirs {
+		full := m[1] + "/" + strings.ToLower(d)
+		if within(full, lp) || within(lp, full) {
 			return true
 		}
 	}
@@ -431,14 +455,15 @@ var driveRelRe = regexp.MustCompile(`^[A-Za-z]:(?:[^\\/:]|:)`)
 var driveMountDirs = []string{"/mnt/host", "/host_mnt", "/run/desktop/mnt/host", "/mnt/wsl"}
 
 // exposesDriveMounts reports whether the cleaned POSIX path p is, on a
-// Windows daemon, a parent of the host drive mounts or inside /mnt/wsl.
+// Windows daemon, one of the drive-mount dirs, a parent of one, or inside
+// one without being a drive alias (drive aliases are checked first).
 func exposesDriveMounts(p string) bool {
 	for _, d := range driveMountDirs {
-		if within(p, d) {
+		if within(p, d) || within(d, p) {
 			return true
 		}
 	}
-	return within("/mnt/wsl", p)
+	return false
 }
 
 // driveAlias maps a cleaned POSIX path that aliases a host drive on a
