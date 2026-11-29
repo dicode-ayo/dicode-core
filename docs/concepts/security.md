@@ -760,7 +760,9 @@ denies everything dangerous, so the floor is fail-closed even if unconfigured.
   daemon `c:/data:ro` is the drive path `c:/data`.
 - On a Windows daemon, the engines' POSIX spellings of a host drive — `/c/…`
   (and `//c/…`), `/mnt/c/…`, `/mnt/host/c/…`, `/host_mnt/c/…` — which are
-  treated as the drive path `C:\…` and denied the same way.
+  treated as the drive path `C:\…` and denied the same way — and their
+  parents `/mnt`, `/mnt/host` and `/host_mnt`, which hold every host drive.
+- Drive-relative sources (`C:foo:/data`) on every OS.
 - On a Windows daemon, every other source starting with `//` or `\\` (UNC
   shares, `//./pipe/docker_engine`), even under an allowed root.
 

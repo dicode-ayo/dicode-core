@@ -764,3 +764,36 @@ func TestValidate_LetterNamedVolumeWithOpts(t *testing.T) {
 		t.Errorf("c:/data:ro must be a drive path on a Windows daemon")
 	}
 }
+
+func TestValidate_DriveRelativeSourceDenied(t *testing.T) {
+	for _, goos := range []string{"linux", "windows"} {
+		t.Run(goos, func(t *testing.T) {
+			withHostOS(t, goos)
+			for _, v := range []string{"C:foo:/data", "c:..:/x", " D:x:/y:ro"} {
+				err := Validate(&task.DockerConfig{Volumes: []string{v}}, Policy{})
+				if err == nil || !strings.Contains(err.Error(), "drive-relative") {
+					t.Errorf("%q: expected drive-relative denial, got %v", v, err)
+				}
+			}
+			if err := Validate(&task.DockerConfig{Volumes: []string{"cache:/data"}}, Policy{}); err != nil {
+				t.Errorf("named volume rejected: %v", err)
+			}
+		})
+	}
+}
+
+func TestValidate_WindowsHostDriveMountParents(t *testing.T) {
+	withHostOS(t, "windows")
+	for _, v := range []string{"/mnt:/x", "/mnt/host:/x", "/host_mnt:/x", "/mnt/host/:/x"} {
+		if err := Validate(&task.DockerConfig{Volumes: []string{v}}, Policy{}); err == nil {
+			t.Errorf("%q: parent of host drive mounts must be denied by default", v)
+		}
+	}
+	if err := Validate(&task.DockerConfig{Volumes: []string{"/mnt/data-disk:/x"}}, Policy{}); err != nil {
+		t.Errorf("non-drive /mnt subdir rejected: %v", err)
+	}
+	withHostOS(t, "linux")
+	if err := Validate(&task.DockerConfig{Volumes: []string{"/mnt:/x"}}, Policy{}); err != nil {
+		t.Errorf("/mnt on a linux host rejected: %v", err)
+	}
+}

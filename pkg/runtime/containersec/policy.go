@@ -53,8 +53,8 @@ type Policy struct {
 	// and ".." cleaning — inside one of these roots (an explicitly listed
 	// root overrides the built-in denylist). When empty (the default),
 	// bind mounts are allowed except for the built-in sensitive-path
-	// denylist: /, /proc, /sys, /etc, /dev, /boot, /root, /run, /var/run,
-	// container-runtime state dirs, and the docker/podman control sockets.
+	// denylist: sensitiveVolumeRoots and their parents, and control-socket
+	// or named-pipe paths (see checkSensitivePOSIX).
 	//
 	// POSIX sources and roots ("/srv/x") are compared in the container
 	// engine's namespace on every daemon OS. Windows drive-letter sources
@@ -199,6 +199,9 @@ func checkVolumes(volumes []string, p Policy) []string {
 // checkVolume validates a single "source:container[:opts]" volume spec.
 // Returns "" when the spec is allowed, otherwise a violation message.
 func checkVolume(spec string, p Policy) string {
+	if driveRelRe.MatchString(strings.TrimLeft(spec, " \t")) {
+		return fmt.Sprintf("docker.volumes source in %q is a drive-relative Windows path; bind-mount sources must be absolute", spec)
+	}
 	src, hasDest := splitVolumeSpec(spec)
 	if src == "" {
 		return ""
@@ -227,6 +230,9 @@ func checkVolume(spec string, p Policy) string {
 	cleaned := path.Clean(src)
 	if drive, ok := driveAlias(cleaned); ok {
 		return checkDriveVolume(src, drive, p)
+	}
+	if hostOS == "windows" && len(p.AllowedVolumeRoots) == 0 && driveMountParents[cleaned] {
+		return fmt.Sprintf("docker.volumes source %q contains the Windows host drive mounts (allow explicitly with container_security.allowed_volume_roots)", src)
 	}
 	resolved, err := resolvePOSIXSource(cleaned)
 	if err != nil {
@@ -391,11 +397,19 @@ var driveRe = regexp.MustCompile(`^[A-Za-z]:[\\/]`)
 // /mnt/host/c (Docker Desktop WSL2), /host_mnt/c (Docker Desktop).
 var driveAliasRe = regexp.MustCompile(`^/(?:mnt/(?:host/)?|host_mnt/)?([A-Za-z])(/.*)?$`)
 
-// driveAlias maps a cleaned POSIX path that aliases a host drive on a
-// Windows daemon to its normalized drive path ("/mnt/c/x" → "c:/x").
 // uncDriveAliasRe matches the "//c/x" spelling of the /c drive alias.
 var uncDriveAliasRe = regexp.MustCompile(`^//[A-Za-z](?:/|$)`)
 
+// driveRelRe matches a drive-relative Windows path ("C:foo"), which podman
+// on Windows resolves against the current directory of that drive.
+var driveRelRe = regexp.MustCompile(`^[A-Za-z]:[^\\/:]`)
+
+// driveMountParents are the POSIX directories that hold every host drive
+// on a Windows daemon's engine VM.
+var driveMountParents = map[string]bool{"/mnt": true, "/mnt/host": true, "/host_mnt": true}
+
+// driveAlias maps a cleaned POSIX path that aliases a host drive on a
+// Windows daemon to its normalized drive path ("/mnt/c/x" → "c:/x").
 func driveAlias(cleaned string) (string, bool) {
 	if hostOS != "windows" {
 		return "", false
