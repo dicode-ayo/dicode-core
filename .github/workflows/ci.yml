@@ -123,6 +123,19 @@ jobs:
           go test ./pkg/runtime/ ./pkg/runtime/deno/ ./pkg/runtime/python/ -run "^($(echo $tests | tr ' ' '|'))\$" -v -timeout 300s | tee fsgrant.log
           for t in $tests; do grep -q -- "--- PASS: $t " fsgrant.log; done
 
+      # Container volume policy under a Windows daemon: POSIX sources stay in
+      # the engine's namespace, drive-letter sources are host paths.
+      # TestValidate_SymlinkEscape skips on Windows; it only has to be selected.
+      # The per-name grep fails the step if a renamed test stops matching -run.
+      - name: Test container volume policy and allowed roots
+        shell: bash
+        run: |
+          tests="TestValidate_DefaultDeny TestValidate_OperatorOptIn TestValidate_WindowsHostPOSIXSources TestValidate_DriveLetterSourceDeniedByDefault TestValidate_DriveLetterAllowlist TestIsAbsVolumeRoot TestLoad_ContainerSecurity"
+          skipped="TestValidate_SymlinkEscape"
+          go test ./pkg/runtime/containersec/ ./pkg/config/ -run "^($(echo $tests $skipped | tr ' ' '|'))\$" -v -timeout 300s | tee containersec.log
+          for t in $tests; do grep -q -- "--- PASS: $t " containersec.log; done
+          for t in $skipped; do grep -Eq -- "--- (PASS|SKIP): $t " containersec.log; done
+
       # Clones local bare fixtures over file:// URLs; go-git's file transport
       # runs git-upload-pack, which Git for Windows provides.
       - name: Test cloning a local fixture over a file URL

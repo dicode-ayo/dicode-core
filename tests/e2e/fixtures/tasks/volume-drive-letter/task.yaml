@@ -1,0 +1,17 @@
+apiVersion: dicode/v1
+kind: Task
+name: Volume Drive Letter
+description: >
+  Docker task bind-mounting a Windows drive-letter path. The container
+  security policy must reject it before any docker daemon call; see
+  container-security-volumes.spec.ts.
+runtime: docker
+trigger:
+  manual: true
+timeout: 10s
+docker:
+  image: alpine:3.20
+  command: ["true"]
+  pull_policy: never
+  volumes:
+    - 'C:\Users\x:/data'

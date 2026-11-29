@@ -3,6 +3,7 @@ package containersec
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -302,6 +303,9 @@ func TestValidate_SafeConfigsPass(t *testing.T) {
 // TestValidate_SymlinkEscape ensures a symlink inside an allowed root that
 // points at a sensitive path is resolved before the allow-root check.
 func TestValidate_SymlinkEscape(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a Windows temp dir is a drive path; a symlink there to /etc does not name the engine's /etc")
+	}
 	root := t.TempDir()
 	link := filepath.Join(root, "etc-link")
 	if err := os.Symlink("/etc", link); err != nil {
@@ -351,6 +355,121 @@ func TestNormalizeCap(t *testing.T) {
 	for _, tt := range tests {
 		if got := NormalizeCap(tt.in); got != tt.want {
 			t.Errorf("NormalizeCap(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
+
+// withHostOS forces the daemon OS seen by the policy for one test.
+func withHostOS(t *testing.T, goos string) {
+	t.Helper()
+	prev := hostOS
+	hostOS = goos
+	t.Cleanup(func() { hostOS = prev })
+}
+
+// TestValidate_WindowsHostPOSIXSources pins that POSIX sources are judged
+// in the engine's namespace on a Windows daemon, where filepath would
+// otherwise rewrite them into drive paths that miss the denylist.
+func TestValidate_WindowsHostPOSIXSources(t *testing.T) {
+	withHostOS(t, "windows")
+	for _, v := range []string{
+		"/:/host",
+		"/etc:/x",
+		"/proc:/p",
+		"/var/lib/docker:/d",
+		"/srv/../etc:/x",
+		"/var/run/docker.sock:/s",
+		"/srv/sockets/podman.sock:/s",
+	} {
+		t.Run(v, func(t *testing.T) {
+			err := Validate(&task.DockerConfig{Volumes: []string{v}}, Policy{})
+			if err == nil || !strings.Contains(err.Error(), "volumes") {
+				t.Fatalf("expected volume rejection, got %v", err)
+			}
+		})
+	}
+	if err := Validate(&task.DockerConfig{Volumes: []string{"/srv/app-data:/data"}}, Policy{}); err != nil {
+		t.Errorf("benign POSIX bind mount rejected on windows host: %v", err)
+	}
+	if err := Validate(&task.DockerConfig{Volumes: []string{"/srv/shared/data:/d"}}, Policy{AllowedVolumeRoots: []string{"/srv/shared"}}); err != nil {
+		t.Errorf("POSIX source inside POSIX root rejected on windows host: %v", err)
+	}
+	if err := Validate(&task.DockerConfig{Volumes: []string{"/srv/shared/../../etc:/d"}}, Policy{AllowedVolumeRoots: []string{"/srv/shared"}}); err == nil {
+		t.Errorf("POSIX traversal out of the allowed root admitted on windows host")
+	}
+}
+
+// TestValidate_DriveLetterSourceDeniedByDefault pins that a drive-letter
+// source is a host path, never a named volume, on every daemon OS.
+func TestValidate_DriveLetterSourceDeniedByDefault(t *testing.T) {
+	for _, goos := range []string{"linux", "darwin", "windows"} {
+		t.Run(goos, func(t *testing.T) {
+			withHostOS(t, goos)
+			for _, v := range []string{
+				`C:\Users\x:/data`,
+				"C:/Users/x:/data:ro",
+				`c:\Windows:/w`,
+				`D:\`,
+			} {
+				err := Validate(&task.DockerConfig{Volumes: []string{v}}, Policy{})
+				if err == nil {
+					t.Fatalf("%q: drive-letter source must be denied by default", v)
+				}
+				if !strings.Contains(err.Error(), "Windows drive path") {
+					t.Errorf("%q: error %q does not explain the drive-path denial", v, err)
+				}
+			}
+		})
+	}
+}
+
+func TestValidate_DriveLetterAllowlist(t *testing.T) {
+	for _, goos := range []string{"linux", "windows"} {
+		t.Run(goos, func(t *testing.T) {
+			withHostOS(t, goos)
+			driveRoot := Policy{AllowedVolumeRoots: []string{`C:\srv`}}
+			for _, v := range []string{`C:\srv\data:/d`, "c:/SRV/data:/d", `C:\srv:/d:ro`} {
+				if err := Validate(&task.DockerConfig{Volumes: []string{v}}, driveRoot); err != nil {
+					t.Errorf("%q inside drive root rejected: %v", v, err)
+				}
+			}
+			for _, v := range []string{`C:\srv\..\Windows:/w`, `C:\srv-evil:/x`, `D:\srv:/x`, "/srv:/x"} {
+				if err := Validate(&task.DockerConfig{Volumes: []string{v}}, driveRoot); err == nil {
+					t.Errorf("%q must be rejected under drive root C:\\srv", v)
+				}
+			}
+			posixRoot := Policy{AllowedVolumeRoots: []string{"/srv"}}
+			if err := Validate(&task.DockerConfig{Volumes: []string{`C:\srv:/x`}}, posixRoot); err == nil {
+				t.Errorf("POSIX root /srv must not admit drive source C:\\srv")
+			}
+			if err := Validate(&task.DockerConfig{Volumes: []string{`C:\srv\data:/d`}}, Policy{AllowedVolumeRoots: []string{`C:\`}}); err != nil {
+				t.Errorf("drive root C:\\ must admit C:\\srv\\data: %v", err)
+			}
+		})
+	}
+}
+
+func TestIsAbsVolumeRoot(t *testing.T) {
+	tests := []struct {
+		in   string
+		want bool
+	}{
+		{"/", true},
+		{"/srv/x", true},
+		{`C:\srv`, true},
+		{"C:/srv", true},
+		{`c:\`, true},
+		{"srv/x", false},
+		{"./x", false},
+		{"../x", false},
+		{"C:", false},
+		{"C:srv", false},
+		{`\srv`, false},
+		{"", false},
+	}
+	for _, tt := range tests {
+		if got := IsAbsVolumeRoot(tt.in); got != tt.want {
+			t.Errorf("IsAbsVolumeRoot(%q) = %v, want %v", tt.in, got, tt.want)
 		}
 	}
 }

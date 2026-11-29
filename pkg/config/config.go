@@ -434,6 +434,9 @@ func (c SourceSecurityConfig) Allowlist() (*gitops.Allowlist, error) {
 // resolve (after symlink/".." cleaning) inside one of the listed roots;
 // an explicitly listed root also overrides the built-in sensitive-path
 // denylist (/, /proc, /sys, /etc, /dev, /run, the docker/podman sockets, …).
+// Roots may be POSIX paths, matched in the container engine's namespace on
+// every OS, or Windows drive paths (C:\srv), the only way to admit a
+// drive-letter bind-mount source.
 type ContainerSecurityConfig struct {
 	AllowHostNetwork         bool     `yaml:"allow_host_network,omitempty"`
 	AllowInsecureSecurityOpt bool     `yaml:"allow_insecure_security_opt,omitempty"`
@@ -929,12 +932,12 @@ func (cfg *Config) validate() error {
 			return fmt.Errorf("approval.tasks[%q].trust: must be \"always\" or unset, got %q", id, p.Trust)
 		}
 	}
-	// container_security (issue #380): roots must be absolute so the
-	// runtime's resolve-then-prefix check is well-defined; caps must be
-	// non-empty names.
+	// container_security: roots must be POSIX-absolute or
+	// Windows drive-letter absolute on every OS so the runtime's
+	// resolve-then-prefix check is well-defined; caps must be non-empty names.
 	for _, root := range cfg.ContainerSecurity.AllowedVolumeRoots {
-		if !filepath.IsAbs(root) {
-			return fmt.Errorf("container_security.allowed_volume_roots: %q must be an absolute path", root)
+		if !containersec.IsAbsVolumeRoot(root) {
+			return fmt.Errorf("container_security.allowed_volume_roots: %q must be an absolute POSIX path (/srv/x) or Windows drive path (C:\\srv)", root)
 		}
 	}
 	for _, c := range cfg.ContainerSecurity.AllowedCapAdd {

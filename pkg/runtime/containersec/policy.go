@@ -16,8 +16,10 @@ package containersec
 
 import (
 	"fmt"
+	"path"
 	"path/filepath"
 	"regexp"
+	goruntime "runtime"
 	"strings"
 
 	"github.com/dicode/dicode/internal/pathguard"
@@ -51,6 +53,11 @@ type Policy struct {
 	// bind mounts are allowed except for the built-in sensitive-path
 	// denylist: /, /proc, /sys, /etc, /dev, /boot, /root, /run, /var/run,
 	// container-runtime state dirs, and the docker/podman control sockets.
+	//
+	// POSIX sources and roots ("/srv/x") are compared in the container
+	// engine's namespace on every daemon OS. Windows drive-letter sources
+	// ("C:\srv\x") are denied unless a drive-letter root covers them; a
+	// POSIX root never matches a drive source, nor the reverse.
 	AllowedVolumeRoots []string
 }
 
@@ -185,11 +192,16 @@ func checkVolumes(volumes []string, p Policy) []string {
 // checkVolume validates a single "source:container[:opts]" volume spec.
 // Returns "" when the spec is allowed, otherwise a violation message.
 func checkVolume(spec string, p Policy) string {
-	parts := strings.Split(spec, ":")
-	src := strings.TrimSpace(parts[0])
-	if len(parts) == 1 || src == "" {
-		// Anonymous volume ("/data") or malformed empty source — the
-		// runtime manages storage itself; no host path is exposed.
+	src, hasDest := splitVolumeSpec(spec)
+	if src == "" {
+		return ""
+	}
+	if isDrivePath(src) {
+		return checkDriveVolume(src, p)
+	}
+	if !hasDest {
+		// Anonymous volume ("/data") — the runtime manages storage itself;
+		// no host path is exposed.
 		return ""
 	}
 	if !strings.HasPrefix(src, "/") {
@@ -202,11 +214,11 @@ func checkVolume(spec string, p Policy) string {
 		return fmt.Sprintf("docker.volumes source %q is a relative host path; bind-mount sources must be absolute", src)
 	}
 
-	resolved := resolveHostPath(src)
+	resolved := resolvePOSIXSource(src)
 
 	if len(p.AllowedVolumeRoots) > 0 {
 		for _, root := range p.AllowedVolumeRoots {
-			if pathWithin(resolved, filepath.Clean(root)) {
+			if strings.HasPrefix(root, "/") && within(path.Clean(root), resolved) {
 				return ""
 			}
 		}
@@ -222,42 +234,108 @@ func checkVolume(spec string, p Policy) string {
 			}
 			continue
 		}
-		if pathWithin(resolved, root) {
+		if within(root, resolved) {
 			return fmt.Sprintf("docker.volumes source %q resolves to sensitive host path %q (allow explicitly with container_security.allowed_volume_roots)", src, resolved)
 		}
 	}
 	// Control sockets relocated outside the standard dirs (e.g. a custom
 	// DOCKER_HOST socket path) are still recognizable by name.
-	switch filepath.Base(resolved) {
+	switch path.Base(resolved) {
 	case "docker.sock", "podman.sock":
 		return fmt.Sprintf("docker.volumes source %q resolves to a container-runtime control socket (%q)", src, resolved)
 	}
 	return ""
 }
 
-// resolveHostPath cleans ".." segments and resolves symlinks best-effort so
-// a source like /home/user/../../etc or a symlink pointing at /proc cannot
-// dodge the sensitive-path checks. Symlinks are canonicalized on the longest
-// existing ancestor (pathguard.ResolveExisting), so a not-yet-existing tail
-// under a symlinked directory still resolves; paths that cannot be resolved
-// at all fall back to the lexically cleaned form.
-func resolveHostPath(src string) string {
-	cleaned := filepath.Clean(src)
-	if !filepath.IsAbs(cleaned) {
-		if abs, err := filepath.Abs(cleaned); err == nil {
-			cleaned = abs
+// checkDriveVolume validates a Windows drive-letter bind-mount source. The
+// built-in denylist is POSIX-only, so such sources are denied unless an
+// operator lists a drive-letter allowed root covering them.
+func checkDriveVolume(src string, p Policy) string {
+	resolved := resolveDriveSource(src)
+	for _, root := range p.AllowedVolumeRoots {
+		if isDrivePath(root) && within(normalizeDrivePath(root), resolved) {
+			return ""
 		}
 	}
-	if resolved, err := pathguard.ResolveExisting(cleaned); err == nil {
-		return resolved
+	if len(p.AllowedVolumeRoots) > 0 {
+		return fmt.Sprintf("docker.volumes source %q (resolved %q) is outside the configured container_security.allowed_volume_roots", src, resolved)
+	}
+	return fmt.Sprintf("docker.volumes source %q is a Windows drive path; host-path bind mounts of Windows drive paths are denied by default (allow with container_security.allowed_volume_roots)", src)
+}
+
+// splitVolumeSpec returns the source of a volume spec and whether the spec
+// names a destination. A leading drive letter ("C:\x", "C:/x") belongs to the
+// source, not the separator.
+func splitVolumeSpec(spec string) (src string, hasDest bool) {
+	s := strings.TrimLeft(spec, " \t")
+	drive := ""
+	if driveRe.MatchString(s) {
+		drive, s = s[:2], s[2:]
+	}
+	src, _, hasDest = strings.Cut(s, ":")
+	return strings.TrimSpace(drive + src), hasDest
+}
+
+// hostOS is the daemon's OS. It decides which source form names the host's
+// native filesystem and so is eligible for symlink resolution.
+var hostOS = goruntime.GOOS
+
+// driveRe matches a Windows drive-letter absolute path prefix.
+var driveRe = regexp.MustCompile(`^[A-Za-z]:[\\/]`)
+
+func isDrivePath(p string) bool { return driveRe.MatchString(p) }
+
+// IsAbsVolumeRoot reports whether root is a usable allowed_volume_roots
+// entry on any daemon OS: a POSIX absolute path ("/srv/x", matched in the
+// container engine's namespace) or a Windows drive-letter absolute path
+// ("C:\srv", "C:/srv").
+func IsAbsVolumeRoot(root string) bool {
+	return strings.HasPrefix(root, "/") || isDrivePath(root)
+}
+
+// normalizeDrivePath maps a drive-letter path to a canonical lower-case,
+// forward-slash, lexically cleaned form ("C:\srv\..\Windows" → "c:/windows").
+// Windows paths are case-insensitive.
+func normalizeDrivePath(p string) string {
+	return strings.ToLower(p[:2] + path.Clean(strings.ReplaceAll(p[2:], `\`, "/")))
+}
+
+// resolvePOSIXSource cleans ".." segments with POSIX semantics (the engine's
+// namespace on every OS) and, on a non-Windows daemon where the path also
+// names the host filesystem, resolves symlinks best-effort so a symlink
+// pointing at /proc cannot dodge the sensitive-path checks. Symlinks are
+// canonicalized on the longest existing ancestor (pathguard.ResolveExisting);
+// unresolvable paths fall back to the lexically cleaned form.
+func resolvePOSIXSource(src string) string {
+	cleaned := path.Clean(src)
+	if hostOS == "windows" {
+		return cleaned
+	}
+	if r, err := pathguard.ResolveExisting(filepath.FromSlash(cleaned)); err == nil {
+		if r = filepath.ToSlash(r); strings.HasPrefix(r, "/") {
+			return path.Clean(r)
+		}
 	}
 	return cleaned
 }
 
-// pathWithin reports whether path equals root or lives inside root's subtree.
-// Both arguments must already be cleaned absolute paths (symlink resolution
-// happens once, in resolveHostPath, before the containment loops).
-func pathWithin(path, root string) bool {
-	ok, _ := pathguard.Within(root, path)
-	return ok
+// resolveDriveSource normalizes a drive-letter source and, on a Windows
+// daemon, resolves symlinks best-effort; a result that is no longer a drive
+// path (e.g. a UNC target) falls back to the lexical form.
+func resolveDriveSource(src string) string {
+	norm := normalizeDrivePath(src)
+	native := filepath.FromSlash(norm)
+	if hostOS != "windows" || filepath.VolumeName(native) == "" {
+		return norm
+	}
+	if r, err := pathguard.ResolveExisting(native); err == nil && isDrivePath(r) {
+		return normalizeDrivePath(r)
+	}
+	return norm
+}
+
+// within reports whether p equals root or lives inside root's subtree. Both
+// must be cleaned, slash-separated paths.
+func within(root, p string) bool {
+	return p == root || strings.HasPrefix(p, strings.TrimSuffix(root, "/")+"/")
 }

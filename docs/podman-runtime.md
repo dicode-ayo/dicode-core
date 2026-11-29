@@ -148,7 +148,7 @@ container_security:
   allowed_volume_roots: [/srv/dicode-data]  # strict allowlist for bind-mount sources
 ```
 
-When `allowed_volume_roots` is set, every bind-mount source must resolve inside one of the listed roots (an explicitly listed root also overrides the built-in sensitive-path denylist).
+When `allowed_volume_roots` is set, every bind-mount source must resolve inside one of the listed roots (an explicitly listed root also overrides the built-in sensitive-path denylist). Roots may be POSIX paths or Windows drive paths (`C:\srv`) on every OS; Windows drive-letter sources are denied unless a drive-letter root covers them. See [Container Security Floor](./concepts/security.md#container-security-floor).
 
 See [Task Format → Container fields reference](./concepts/task-format.md#container-fields-reference) for the full schema and a hardened-defaults example.
 

@@ -743,6 +743,16 @@ denies everything dangerous, so the floor is fail-closed even if unconfigured.
   `/var/lib/docker`, `/var/lib/containers`; the docker/podman control sockets
   (by subtree **and** basename); and all relative sources. Named/anonymous
   volumes remain allowed.
+- Windows drive-letter bind-mount sources (`C:\Users\x:/data`,
+  `C:/Users/x:/data`). The drive colon is never read as the source/target
+  separator, so such a source is a host path, never a named volume `C`.
+
+POSIX sources (`/…`) are cleaned and compared with POSIX semantics in the
+container engine's namespace on every daemon OS — on a Windows daemon,
+`/etc:/x` names the `/etc` of Docker Desktop's Linux VM, and is denied like it
+is on Linux. Symlinks are resolved only for sources that name the daemon
+host's own filesystem: POSIX sources on Linux/macOS, drive-letter sources on
+Windows.
 
 **Operator opt-out** — the top-level `container_security` block in `dicode.yaml`:
 
@@ -757,6 +767,13 @@ container_security:
 When `allowed_volume_roots` is non-empty the policy switches to **strict
 allowlist mode**: every bind-mount source must resolve inside one of the listed
 (absolute) roots, and an explicitly listed root overrides the built-in denylist.
+
+Roots may be POSIX paths (`/srv/data`) or Windows drive paths (`C:\srv`,
+`C:/srv`); both forms are accepted on every OS. A POSIX root only admits POSIX
+sources and a drive-letter root only admits drive-letter sources. Drive paths
+compare case-insensitively after `\` → `/` and `..` cleaning, so under root
+`C:\srv` the source `c:/SRV/data` is admitted and `C:\srv\..\Windows` is not.
+A drive-letter root is the only way to admit a drive-letter source.
 
 Podman additionally validates task-controlled argv values (image refs / flag
 values starting with `-`, control characters, env-key smuggling) before
@@ -1089,7 +1106,7 @@ Top-level security blocks in `Config` (siblings of `server:`, not nested under i
 | `container_security.allow_host_network` | bool | `false` | Permit `network_mode: host`/`container:`/`ns:` |
 | `container_security.allow_insecure_security_opt` | bool | `false` | Permit sandbox-disabling `security_opt` values |
 | `container_security.allowed_cap_add` | []string | `[]` | Capabilities tasks may `cap_add` (`["ALL"]` = any) |
-| `container_security.allowed_volume_roots` | []string | `[]` | Absolute host roots; non-empty = strict bind-mount allowlist |
+| `container_security.allowed_volume_roots` | []string | `[]` | Absolute roots, POSIX (`/srv/x`) or Windows drive (`C:\srv`); non-empty = strict bind-mount allowlist |
 
 ---
 
