@@ -1046,3 +1046,33 @@ func TestValidate_LetterThenDriveDestIsDriveRelative(t *testing.T) {
 		t.Errorf("expected drive-relative denial, got %v", err)
 	}
 }
+
+func TestValidate_WindowsHostUNCAliasTraversalDenied(t *testing.T) {
+	withHostOS(t, "windows")
+	for _, v := range []string{"//c/../pipe/docker_engine:/x", "//c/x/../../server/share:/x"} {
+		for _, p := range []Policy{{}, {AllowedVolumeRoots: []string{"/"}}} {
+			if err := Validate(&task.DockerConfig{Volumes: []string{v}}, p); err == nil {
+				t.Errorf("%q admitted with policy %+v", v, p)
+			}
+		}
+	}
+}
+
+func TestValidate_OtherRuntimeStateDirs(t *testing.T) {
+	for _, v := range []string{"/var/lib/containerd:/x", "/var/lib/buildkit/x:/x", "/var/lib/cri-o:/x"} {
+		if err := Validate(&task.DockerConfig{Volumes: []string{v}}, Policy{}); err == nil {
+			t.Errorf("%q must be denied", v)
+		}
+	}
+}
+
+func TestValidate_EngineHomeDirsCaseSensitiveOffDarwin(t *testing.T) {
+	withHostOS(t, "linux")
+	if err := Validate(&task.DockerConfig{Volumes: []string{"/home/u/.Docker:/x"}}, Policy{}); err != nil {
+		t.Errorf("/home/u/.Docker rejected on a case-sensitive host: %v", err)
+	}
+	withHostOS(t, "darwin")
+	if err := Validate(&task.DockerConfig{Volumes: []string{"/Users/me/.Docker:/x"}}, Policy{}); err == nil {
+		t.Errorf("/Users/me/.Docker must be denied on macOS")
+	}
+}

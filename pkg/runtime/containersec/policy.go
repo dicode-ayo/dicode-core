@@ -104,6 +104,9 @@ var sensitiveVolumeRoots = []string{
 	"/System/Volumes/Data", // macOS firmlinked Data volume, which EvalSymlinks doesn't resolve
 	"/var/lib/docker",
 	"/var/lib/containers",
+	"/var/lib/containerd",
+	"/var/lib/buildkit",
+	"/var/lib/cri-o",
 }
 
 // namedVolumeRe matches a docker/podman named volume (as opposed to a host
@@ -214,7 +217,7 @@ func checkVolume(spec string, p Policy) string {
 	if src == "" {
 		return ""
 	}
-	if hostOS == "windows" && (strings.HasPrefix(src, "//") || strings.HasPrefix(src, `\\`)) && !uncDriveAliasRe.MatchString(src) {
+	if hostOS == "windows" && (strings.HasPrefix(src, "//") || strings.HasPrefix(src, `\\`)) && !(uncDriveAliasRe.MatchString(src) && !strings.Contains(src+"/", "/../")) {
 		return fmt.Sprintf("docker.volumes source %q is a UNC or named-pipe path; such host paths are always denied", src)
 	}
 	if isDrivePath(src) {
@@ -330,20 +333,22 @@ var engineHomeDirs = []string{
 
 // homeRe splits a path under /home/<user>, /Users/<user> or
 // /var/home/<user> (Fedora Atomic) into the home directory and the rest.
-var homeRe = regexp.MustCompile(`^(/(?:home|users|var/home)/[^/]+)(/.*)?$`)
+var homeRe = regexp.MustCompile(`^(/(?:home|[Uu]sers|var/home)/[^/]+)(/.*)?$`)
 
-// inEngineStateDir reports whether the lower-cased path p is, or is a strict
+// inEngineStateDir reports whether p (lower-cased on a macOS daemon) is, or is a strict
 // parent below the home directory of, a per-user engine directory. The home
 // directory itself is not matched.
 func inEngineStateDir(p string) bool {
-	m := homeRe.FindStringSubmatch(strings.ToLower(p))
+	m := homeRe.FindStringSubmatch(p)
 	if m == nil || m[2] == "" {
 		return false
 	}
-	lp := m[1] + m[2]
 	for _, d := range engineHomeDirs {
-		full := m[1] + "/" + strings.ToLower(d)
-		if within(full, lp) || within(lp, full) {
+		full := m[1] + "/" + d
+		if hostOS == "darwin" {
+			full = strings.ToLower(full)
+		}
+		if within(full, p) || within(p, full) {
 			return true
 		}
 	}
