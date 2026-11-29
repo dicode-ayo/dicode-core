@@ -748,13 +748,17 @@ denies everything dangerous, so the floor is fail-closed even if unconfigured.
   `docker.raw.sock`) and the per-user engine directories (`~/.docker`,
   `~/Library/Containers/com.docker.docker`, `~/.local/share/containers`,
   `~/.config/containers`); on a Windows daemon, any source with a `pipe` path
-  segment; any source that passes through a symlink whose target does not
-  exist (the engine would create it); and all relative sources.
+  segment; any source that passes through a symlink (or, on Windows, a
+  junction) whose target does not exist, since the engine would create it;
+  and all relative sources.
   The denylist is checked against both the `..`-cleaned source and its
   symlink-resolved form, so resolution cannot move a path out of it (macOS
   `/etc` → `/private/etc`). On a macOS daemon it is matched case-insensitively,
   as APFS is, so `/private/ETC` is denied too. A source whose resolution fails
-  for any reason other than not existing yet is denied. Named/anonymous
+  for any reason other than not existing yet (for example `EACCES` on an
+  ancestor the daemon user cannot traverse, `ENOTDIR`, `ELOOP`) is denied,
+  because the policy cannot tell what the engine would mount; a mount that
+  resolved this way before still needs a path the daemon can resolve. Named/anonymous
   volumes remain allowed.
 - Windows drive-letter bind-mount sources (`C:\Users\x:/data`,
   `C:/Users/x:/data`). A `C:\` prefix is always a drive path. A `C:/` prefix is
@@ -798,8 +802,8 @@ allowlist mode**: every bind-mount source must resolve inside one of the listed
 (absolute) roots, and an explicitly listed root overrides the built-in denylist.
 
 Roots may be POSIX paths (`/srv/data`) or Windows drive paths (`C:\srv`,
-`C:/srv`); both forms are accepted on every OS. UNC roots (`\\server\share`)
-are rejected at load, since UNC sources are always denied. On a macOS daemon
+`C:/srv`); both forms are accepted on every OS. UNC roots (`\\server\share`,
+`//server/share`) are rejected at load, since UNC sources are always denied. On a macOS daemon
 POSIX roots match case-insensitively. A POSIX root only admits POSIX
 sources and a drive-letter root only admits drive-letter sources. Drive paths
 compare case-insensitively after `\` → `/` and `..` cleaning, so under root

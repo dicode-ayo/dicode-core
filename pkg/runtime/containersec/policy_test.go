@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dicode/dicode/pkg/task"
 )
@@ -495,6 +496,7 @@ func TestIsAbsVolumeRoot(t *testing.T) {
 		{"C:", false},
 		{"C:srv", false},
 		{`\srv`, false},
+		{"//server/share", false},
 		{"", false},
 	}
 	for _, tt := range tests {
@@ -903,5 +905,46 @@ func TestValidate_DarwinDenylistAdditionsAndFoldedAllowlist(t *testing.T) {
 	withHostOS(t, "linux")
 	if err := Validate(&task.DockerConfig{Volumes: []string{"/users/me/data/x:/x"}}, Policy{AllowedVolumeRoots: []string{"/Users/Me/data"}}); err == nil {
 		t.Errorf("case-folded match admitted on linux")
+	}
+}
+
+// fakeInfo is an fs.FileInfo carrying only a mode.
+type fakeInfo struct{ mode fs.FileMode }
+
+func (f fakeInfo) Name() string       { return "" }
+func (f fakeInfo) Size() int64        { return 0 }
+func (f fakeInfo) Mode() fs.FileMode  { return f.mode }
+func (f fakeInfo) ModTime() time.Time { return time.Time{} }
+func (f fakeInfo) IsDir() bool        { return f.mode.IsDir() }
+func (f fakeInfo) Sys() any           { return nil }
+
+func TestValidate_DriveSourceThroughDanglingLink(t *testing.T) {
+	withHostOS(t, "windows")
+	prevL, prevS := lstat, stat
+	t.Cleanup(func() { lstat, stat = prevL, prevS })
+	link := filepath.FromSlash("c:/srv/link")
+	for _, mode := range []fs.FileMode{fs.ModeSymlink, fs.ModeDir | fs.ModeIrregular} {
+		lstat = func(p string) (fs.FileInfo, error) {
+			switch p {
+			case filepath.FromSlash("c:/srv"):
+				return fakeInfo{fs.ModeDir}, nil
+			case link:
+				return fakeInfo{mode}, nil
+			}
+			return nil, fs.ErrNotExist
+		}
+		stat = func(p string) (fs.FileInfo, error) {
+			if p == link {
+				return nil, fs.ErrNotExist
+			}
+			return lstat(p)
+		}
+		err := Validate(&task.DockerConfig{Volumes: []string{`C:\srv\link\x:/x`}}, Policy{AllowedVolumeRoots: []string{`C:\srv`}})
+		if err == nil || !strings.Contains(err.Error(), "missing target") {
+			t.Errorf("mode %v: expected dangling-link denial, got %v", mode, err)
+		}
+		if err := Validate(&task.DockerConfig{Volumes: []string{`C:\srv\other\x:/x`}}, Policy{AllowedVolumeRoots: []string{`C:\srv`}}); err != nil {
+			t.Errorf("missing path without a link rejected: %v", err)
+		}
 	}
 }

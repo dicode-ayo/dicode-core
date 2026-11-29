@@ -461,6 +461,9 @@ func isDrivePath(p string) bool { return driveRe.MatchString(p) }
 // container engine's namespace) or a Windows drive-letter absolute path
 // ("C:\srv", "C:/srv").
 func IsAbsVolumeRoot(root string) bool {
+	if strings.HasPrefix(root, "//") {
+		return false // UNC spelling; UNC sources are always denied
+	}
 	return strings.HasPrefix(root, "/") || isDrivePath(root)
 }
 
@@ -497,16 +500,20 @@ func resolvePOSIXSource(cleaned string) (string, error) {
 }
 
 // danglingLink returns the first existing component of the slash-form path
-// p that is a symlink whose target does not exist, or "".
+// p ("/a/b" or "c:/a/b") that is a link — symlink, or a Windows junction or
+// other reparse point — whose target does not exist, or "".
 func danglingLink(p string) string {
-	cur := ""
-	for _, seg := range strings.Split(strings.TrimPrefix(p, "/"), "/") {
+	cur, rest := "", p
+	if isDrivePath(p) {
+		cur, rest = p[:2], p[2:]
+	}
+	for _, seg := range strings.Split(strings.TrimPrefix(rest, "/"), "/") {
 		cur += "/" + seg
 		fi, err := lstat(filepath.FromSlash(cur))
 		if err != nil {
 			return ""
 		}
-		if fi.Mode()&fs.ModeSymlink != 0 {
+		if fi.Mode()&(fs.ModeSymlink|fs.ModeIrregular) != 0 {
 			if _, err := stat(filepath.FromSlash(cur)); errors.Is(err, fs.ErrNotExist) {
 				return cur
 			}
@@ -528,6 +535,9 @@ var (
 func resolveDriveSource(src, drive string) (string, string) {
 	if hostOS != "windows" {
 		return drive, ""
+	}
+	if link := danglingLink(drive); link != "" {
+		return "", fmt.Sprintf("docker.volumes source %q passes through %s, a link to a missing target, which the engine would create", src, link)
 	}
 	r, err := resolveExisting(filepath.FromSlash(drive))
 	if errors.Is(err, fs.ErrNotExist) {
