@@ -751,7 +751,9 @@ denies everything dangerous, so the floor is fail-closed even if unconfigured.
   `/Users/<user>` or `/var/home/<user>` (`.docker`, `Library/Containers/com.docker.docker`,
   `.local/share/containers`, `.local/share/docker`, `.config/containers`,
   `.colima`, `.rd`, `.lima`, `.orbstack`), the macOS podman machine socket
-  directory `$TMPDIR/podman` and its parents under `/var/folders`, and their parents below the home directory (a
+  directory `$TMPDIR/podman` and its parents under `/var/folders`, and their parents below the home directory; engine socket and
+  state paths such as `.docker/run`, `.docker/desktop`, `.docker/config.json`,
+  `.local/share/containers` or `.colima` are matched wherever the home is (a
   whole home-directory mount is not caught; use `allowed_volume_roots`); on a Windows daemon, any source with a `pipe` path
   segment; any source that passes through a symlink (or, on Windows, a
   junction) whose target does not exist, since the engine would create it;

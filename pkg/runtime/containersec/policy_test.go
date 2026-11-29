@@ -1119,3 +1119,21 @@ func TestValidate_WindowsHostWSLg(t *testing.T) {
 		t.Errorf("/mnt/wslg must be denied on a Windows daemon")
 	}
 }
+
+func TestValidate_EngineDirsOutsideStandardHomes(t *testing.T) {
+	withHostOS(t, "linux")
+	for _, v := range []string{
+		"/home/CORP/alice/.docker/desktop:/s",
+		"/var/lib/jenkins/.docker/run:/s",
+		"/var/lib/jenkins/.docker/config.json:/c",
+		"/opt/u/.local/share/containers/storage:/s",
+		"/srv/svc/.config/containers:/c",
+	} {
+		if err := Validate(&task.DockerConfig{Volumes: []string{v}}, Policy{}); err == nil {
+			t.Errorf("%q must be denied", v)
+		}
+	}
+	if err := Validate(&task.DockerConfig{Volumes: []string{"/srv/app/.docker/nginx.conf:/etc/nginx/nginx.conf"}}, Policy{}); err != nil {
+		t.Errorf("project .docker file rejected: %v", err)
+	}
+}

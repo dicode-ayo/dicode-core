@@ -345,14 +345,28 @@ var engineHomeDirs = []string{
 	".orbstack",
 }
 
+// engineStateSegments match engine socket and state dirs anywhere in a path,
+// so homes outside homeRe (/home/DOMAIN/user, /var/lib/<svc>) are covered.
+// A bare ".docker" is only matched under homeRe, since projects use it too.
+var engineStateSegments = []string{
+	"/.docker/run/", "/.docker/desktop/", "/.docker/config.json/", "/.docker/contexts/",
+	"/com.docker.docker/", "/.local/share/containers/", "/.local/share/docker/",
+	"/.config/containers/", "/.colima/", "/.rd/", "/.lima/", "/.orbstack/",
+}
+
 // homeRe splits a path under /home/<user>, /Users/<user> or
 // /var/home/<user> (Fedora Atomic) into the home directory and the rest.
 var homeRe = regexp.MustCompile(`^(/(?:home|[Uu]sers|var/home)/[^/]+)(/.*)?$`)
 
-// inEngineStateDir reports whether p (lower-cased on a macOS daemon) is, or is a strict
-// parent below the home directory of, a per-user engine directory. The home
-// directory itself is not matched.
+// inEngineStateDir reports whether p (lower-cased on a macOS daemon) is
+// inside an engine state dir, or is, or is a strict parent below the home
+// directory of, a per-user engine directory. The home itself is not matched.
 func inEngineStateDir(p string) bool {
+	for _, seg := range engineStateSegments {
+		if strings.Contains(p+"/", seg) {
+			return true
+		}
+	}
 	m := homeRe.FindStringSubmatch(p)
 	if m == nil || m[2] == "" {
 		return false
