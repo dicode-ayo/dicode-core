@@ -369,6 +369,10 @@ func withHostOS(t *testing.T, goos string) {
 	t.Cleanup(func() { hostOS = prev })
 	if goos != runtime.GOOS {
 		withResolver(t, func(string) (string, error) { return "", fs.ErrNotExist })
+		prevL, prevS := lstat, stat
+		lstat = func(string) (fs.FileInfo, error) { return nil, fs.ErrNotExist }
+		stat = lstat
+		t.Cleanup(func() { lstat, stat = prevL, prevS })
 	}
 }
 
@@ -839,5 +843,65 @@ func TestValidate_DanglingSymlinkDenied(t *testing.T) {
 	}
 	if err := Validate(&task.DockerConfig{Volumes: []string{filepath.Join(root, "new", "dir") + ":/x"}}, Policy{AllowedVolumeRoots: []string{root}}); err != nil {
 		t.Errorf("missing path without a symlink rejected: %v", err)
+	}
+}
+
+func TestValidate_WindowsHostDockerDesktopDriveMounts(t *testing.T) {
+	withHostOS(t, "windows")
+	for _, v := range []string{
+		"/run/desktop/mnt/host/c/Windows:/w",
+		"/run/desktop/mnt/host:/x",
+		"/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/abc:/x",
+		"/mnt/wsl:/x",
+	} {
+		for _, root := range []string{"/", "/run", "/mnt"} {
+			if err := Validate(&task.DockerConfig{Volumes: []string{v}}, Policy{AllowedVolumeRoots: []string{root}}); err == nil {
+				t.Errorf("%q admitted under POSIX root %q on a Windows daemon", v, root)
+			}
+		}
+	}
+	if err := Validate(&task.DockerConfig{Volumes: []string{"/run/desktop/mnt/host/c/srv/x:/x"}}, Policy{AllowedVolumeRoots: []string{`C:\srv`}}); err != nil {
+		t.Errorf("Docker Desktop drive alias inside its drive root rejected: %v", err)
+	}
+	if err := Validate(&task.DockerConfig{Volumes: []string{"/:/x"}}, Policy{AllowedVolumeRoots: []string{"/"}}); err == nil {
+		t.Errorf("/ admitted under root / on a Windows daemon")
+	}
+}
+
+func TestValidate_EngineStateDirsDenied(t *testing.T) {
+	for _, goos := range []string{"linux", "darwin"} {
+		t.Run(goos, func(t *testing.T) {
+			withHostOS(t, goos)
+			for _, v := range []string{
+				"/Users/me/.docker/run:/r",
+				"/Users/me/.docker:/r",
+				"/Users/me/Library/Containers/com.docker.docker:/c",
+				"/home/u/.local/share/containers/podman/machine:/m",
+				"/home/u/.config/containers:/c",
+			} {
+				if err := Validate(&task.DockerConfig{Volumes: []string{v}}, Policy{}); err == nil {
+					t.Errorf("%q must be denied", v)
+				}
+			}
+			if err := Validate(&task.DockerConfig{Volumes: []string{"/home/u/docker-projects:/p"}}, Policy{}); err != nil {
+				t.Errorf("ordinary path rejected: %v", err)
+			}
+		})
+	}
+}
+
+func TestValidate_DarwinDenylistAdditionsAndFoldedAllowlist(t *testing.T) {
+	withHostOS(t, "darwin")
+	for _, v := range []string{"/var/root:/r", "/private/var/root:/r", "/System/Volumes/Data/private/etc:/x", "/system/volumes/data:/x"} {
+		if err := Validate(&task.DockerConfig{Volumes: []string{v}}, Policy{}); err == nil {
+			t.Errorf("%q must be denied on macOS", v)
+		}
+	}
+	if err := Validate(&task.DockerConfig{Volumes: []string{"/users/me/data/x:/x"}}, Policy{AllowedVolumeRoots: []string{"/Users/Me/data"}}); err != nil {
+		t.Errorf("case-folded source under its root rejected on macOS: %v", err)
+	}
+	withHostOS(t, "linux")
+	if err := Validate(&task.DockerConfig{Volumes: []string{"/users/me/data/x:/x"}}, Policy{AllowedVolumeRoots: []string{"/Users/Me/data"}}); err == nil {
+		t.Errorf("case-folded match admitted on linux")
 	}
 }

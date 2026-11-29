@@ -739,12 +739,15 @@ denies everything dangerous, so the floor is fail-closed even if unconfigured.
 - `security_opt` that disables a sandbox layer: `seccomp=unconfined`,
   `apparmor=unconfined`, `label=disable`, `systempaths=unconfined`, `unmask=…`
 - bind-mount sources at `/` or under `/proc`, `/sys`, `/etc`, `/dev`, `/boot`,
-  `/root`, `/run`, `/var/run`, `/private/etc`, `/private/var/run`,
+  `/root`, `/run`, `/var/run`, `/private/etc`, `/private/var/run`, `/var/root`,
+  `/private/var/root`, `/System/Volumes/Data`,
   `/var/lib/docker`, `/var/lib/containers`, and any parent of those other than
   `/` itself (`/var`, `/var/lib`, `/private`); the docker/podman control
   sockets (by subtree **and** case-insensitive basename: `docker_engine`, or
   any `*.sock` name containing `docker` or `podman`, such as Docker Desktop's
-  `docker.raw.sock`); on a Windows daemon, any source with a `pipe` path
+  `docker.raw.sock`) and the per-user engine directories (`~/.docker`,
+  `~/Library/Containers/com.docker.docker`, `~/.local/share/containers`,
+  `~/.config/containers`); on a Windows daemon, any source with a `pipe` path
   segment; any source that passes through a symlink whose target does not
   exist (the engine would create it); and all relative sources.
   The denylist is checked against both the `..`-cleaned source and its
@@ -762,9 +765,11 @@ denies everything dangerous, so the floor is fail-closed even if unconfigured.
   `C:/Users/x:/data` is a host path, never a named volume `C`. On a Windows
   daemon `c:/data:ro` is the drive path `c:/data`.
 - On a Windows daemon, the engines' POSIX spellings of a host drive — `/c/…`
-  (and `//c/…`), `/mnt/c/…`, `/mnt/host/c/…`, `/host_mnt/c/…` — which are
+  (and `//c/…`), `/mnt/c/…`, `/mnt/host/c/…`, `/run/desktop/mnt/host/c/…`,
+  `/host_mnt/c/…` — which are
   treated as the drive path `C:\…` and denied the same way — and their
-  parents `/mnt`, `/mnt/host` and `/host_mnt`, which hold every host drive and
+  parents (`/mnt`, `/mnt/host`, `/host_mnt`, `/run/desktop/mnt/host`, `/`)
+  and anything under `/mnt/wsl` (Docker Desktop's bind-mount staging), which
   are denied even under an allowed POSIX root.
 - Drive-relative sources (`C:foo:/data`, `C::/data`) on every OS.
 - On a Windows daemon, every other source starting with `//` or `\\` (UNC
@@ -793,7 +798,9 @@ allowlist mode**: every bind-mount source must resolve inside one of the listed
 (absolute) roots, and an explicitly listed root overrides the built-in denylist.
 
 Roots may be POSIX paths (`/srv/data`) or Windows drive paths (`C:\srv`,
-`C:/srv`); both forms are accepted on every OS. A POSIX root only admits POSIX
+`C:/srv`); both forms are accepted on every OS. UNC roots (`\\server\share`)
+are rejected at load, since UNC sources are always denied. On a macOS daemon
+POSIX roots match case-insensitively. A POSIX root only admits POSIX
 sources and a drive-letter root only admits drive-letter sources. Drive paths
 compare case-insensitively after `\` → `/` and `..` cleaning, so under root
 `C:\srv` the source `c:/SRV/data` is admitted and `C:\srv\..\Windows` is not.

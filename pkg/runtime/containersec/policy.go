@@ -99,6 +99,9 @@ var sensitiveVolumeRoots = []string{
 	"/var/run",         // symlink to /run on modern systems; listed for hosts where EvalSymlinks can't resolve it
 	"/private/etc",     // macOS target of /etc
 	"/private/var/run", // macOS target of /var/run
+	"/var/root",        // macOS root home
+	"/private/var/root",
+	"/System/Volumes/Data", // macOS firmlinked Data volume, which EvalSymlinks doesn't resolve
 	"/var/lib/docker",
 	"/var/lib/containers",
 }
@@ -232,7 +235,7 @@ func checkVolume(spec string, p Policy) string {
 	if drive, ok := driveAlias(cleaned); ok {
 		return checkDriveVolume(src, drive, p)
 	}
-	if hostOS == "windows" && driveMountParents[cleaned] {
+	if hostOS == "windows" && exposesDriveMounts(cleaned) {
 		return fmt.Sprintf("docker.volumes source %q contains the Windows host drive mounts; mount a drive path under a drive-letter allowed root instead", src)
 	}
 	resolved, err := resolvePOSIXSource(cleaned)
@@ -246,10 +249,10 @@ func checkVolume(spec string, p Policy) string {
 				continue
 			}
 			root = path.Clean(root)
-			if within(root, resolved) {
+			if withinFold(root, resolved) {
 				return ""
 			}
-			if r, err := resolvePOSIXSource(root); err == nil && within(r, resolved) {
+			if r, err := resolvePOSIXSource(root); err == nil && withinFold(r, resolved) {
 				return ""
 			}
 		}
@@ -280,6 +283,9 @@ func checkSensitivePOSIX(src, cand string) string {
 		if root == "/" {
 			continue
 		}
+		if hostOS == "darwin" {
+			root = strings.ToLower(root)
+		}
 		if within(root, key) {
 			return fmt.Sprintf("docker.volumes source %q resolves to sensitive host path %q (allow explicitly with container_security.allowed_volume_roots)", src, cand)
 		}
@@ -289,6 +295,9 @@ func checkSensitivePOSIX(src, cand string) string {
 	}
 	// Control sockets relocated outside the standard dirs (e.g. a custom
 	// DOCKER_HOST socket path) are still recognizable by name.
+	if inEngineStateDir(key) {
+		return fmt.Sprintf("docker.volumes source %q resolves into a container-engine state or socket directory (%q)", src, cand)
+	}
 	if isEngineSocketName(path.Base(cand)) {
 		return fmt.Sprintf("docker.volumes source %q resolves to a container-runtime control socket (%q)", src, cand)
 	}
@@ -296,6 +305,21 @@ func checkSensitivePOSIX(src, cand string) string {
 		return fmt.Sprintf("docker.volumes source %q resolves to a named-pipe path (%q)", src, cand)
 	}
 	return ""
+}
+
+// engineStateSegments are per-user directories holding engine sockets and
+// state: ~/.docker/run (Docker Desktop), ~/Library/Containers/com.docker.docker,
+// ~/.local/share/containers and ~/.config/containers (podman).
+var engineStateSegments = []string{"/.docker/", "/com.docker.docker/", "/.local/share/containers/", "/.config/containers/"}
+
+func inEngineStateDir(p string) bool {
+	lp := strings.ToLower(p) + "/"
+	for _, seg := range engineStateSegments {
+		if strings.Contains(lp, seg) {
+			return true
+		}
+	}
+	return false
 }
 
 // isEngineSocketName reports whether base names a docker/podman control
@@ -390,8 +414,9 @@ var driveRe = regexp.MustCompile(`^[A-Za-z]:[\\/]`)
 
 // driveAliasRe matches the POSIX spellings engines on a Windows daemon use
 // for a host drive: /c (Docker Desktop), /mnt/c (WSL, podman machine),
-// /mnt/host/c (Docker Desktop WSL2), /host_mnt/c (Docker Desktop).
-var driveAliasRe = regexp.MustCompile(`^/(?:mnt/(?:host/)?|host_mnt/)?([A-Za-z])(/.*)?$`)
+// /mnt/host/c and /run/desktop/mnt/host/c (Docker Desktop WSL2),
+// /host_mnt/c (Docker Desktop).
+var driveAliasRe = regexp.MustCompile(`^/(?:mnt/(?:host/)?|host_mnt/|run/desktop/mnt/host/)?([A-Za-z])(/.*)?$`)
 
 // uncDriveAliasRe matches the "//c/x" spelling of the /c drive alias.
 var uncDriveAliasRe = regexp.MustCompile(`^//[A-Za-z](?:/|$)`)
@@ -401,9 +426,20 @@ var uncDriveAliasRe = regexp.MustCompile(`^//[A-Za-z](?:/|$)`)
 // drive.
 var driveRelRe = regexp.MustCompile(`^[A-Za-z]:(?:[^\\/:]|:)`)
 
-// driveMountParents are the POSIX directories that hold every host drive
-// on a Windows daemon's engine VM.
-var driveMountParents = map[string]bool{"/mnt": true, "/mnt/host": true, "/host_mnt": true}
+// driveMountDirs are the POSIX directories that hold every host drive (or
+// Docker Desktop's bind-mount staging of them) on a Windows daemon's engine.
+var driveMountDirs = []string{"/mnt/host", "/host_mnt", "/run/desktop/mnt/host", "/mnt/wsl"}
+
+// exposesDriveMounts reports whether the cleaned POSIX path p is, on a
+// Windows daemon, a parent of the host drive mounts or inside /mnt/wsl.
+func exposesDriveMounts(p string) bool {
+	for _, d := range driveMountDirs {
+		if within(p, d) {
+			return true
+		}
+	}
+	return within("/mnt/wsl", p)
+}
 
 // driveAlias maps a cleaned POSIX path that aliases a host drive on a
 // Windows daemon to its normalized drive path ("/mnt/c/x" → "c:/x").
@@ -504,6 +540,15 @@ func resolveDriveSource(src, drive string) (string, string) {
 		return "", fmt.Sprintf("docker.volumes source %q resolves to %q, outside a Windows drive path", src, r)
 	}
 	return normalizeDrivePath(r), ""
+}
+
+// withinFold is within, ignoring case on a macOS daemon (APFS is
+// case-insensitive).
+func withinFold(root, p string) bool {
+	if hostOS == "darwin" {
+		return within(strings.ToLower(root), strings.ToLower(p))
+	}
+	return within(root, p)
 }
 
 // within reports whether p equals root or lives inside root's subtree. Both
