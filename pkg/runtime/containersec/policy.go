@@ -262,7 +262,12 @@ func checkVolume(spec string, p Policy) string {
 			if withinFold(root, resolved) {
 				return ""
 			}
-			if r, err := resolvePOSIXSource(root); err == nil && withinFold(r, resolved) {
+			// A root matched only through its symlink target must not widen
+			// to a filesystem root or past the denylist.
+			if r, err := resolvePOSIXSource(root); err == nil && r != "/" && withinFold(r, resolved) {
+				if msg := checkSensitivePOSIX(src, resolved); msg != "" {
+					return msg
+				}
 				return ""
 			}
 		}
@@ -305,6 +310,9 @@ func checkSensitivePOSIX(src, cand string) string {
 	}
 	// Control sockets relocated outside the standard dirs (e.g. a custom
 	// DOCKER_HOST socket path) are still recognizable by name.
+	if hostOS == "darwin" && darwinTmpPodmanRe.MatchString(key) {
+		return fmt.Sprintf("docker.volumes source %q resolves to or contains the podman machine socket directory (%q)", src, cand)
+	}
 	if inEngineStateDir(key) {
 		return fmt.Sprintf("docker.volumes source %q resolves into a container-engine state or socket directory (%q)", src, cand)
 	}
@@ -316,6 +324,10 @@ func checkSensitivePOSIX(src, cand string) string {
 	}
 	return ""
 }
+
+// darwinTmpPodmanRe matches the lower-cased macOS per-user temp dir's podman
+// socket directory ($TMPDIR/podman) and its parents below /var/folders.
+var darwinTmpPodmanRe = regexp.MustCompile(`^/(?:private/)?var/folders(?:/[^/]+(?:/[^/]+(?:/t(?:/podman(?:/.*)?)?)?)?)?$`)
 
 // engineHomeDirs are per-user directories, relative to a home directory,
 // that hold engine sockets and state: Docker Desktop, rootless docker,
@@ -329,6 +341,7 @@ var engineHomeDirs = []string{
 	".colima",
 	".rd",
 	".lima",
+	".orbstack",
 }
 
 // homeRe splits a path under /home/<user>, /Users/<user> or
@@ -397,7 +410,7 @@ func checkDriveVolume(src, drive string, p Policy) string {
 		if within(r, resolved) {
 			return ""
 		}
-		if rr, msg := resolveDriveSource(root, r); msg == "" && within(rr, resolved) {
+		if rr, msg := resolveDriveSource(root, r); msg == "" && len(rr) > len("c:/") && within(rr, resolved) {
 			return ""
 		}
 	}
@@ -469,7 +482,7 @@ var driveRelRe = regexp.MustCompile(`^[A-Za-z]:(?:[^\\/:]|:)`)
 
 // driveMountDirs are the POSIX directories that hold every host drive (or
 // Docker Desktop's bind-mount staging of them) on a Windows daemon's engine.
-var driveMountDirs = []string{"/mnt/host", "/host_mnt", "/run/desktop/mnt/host", "/mnt/wsl"}
+var driveMountDirs = []string{"/mnt/host", "/host_mnt", "/run/desktop/mnt/host", "/mnt/wsl", "/mnt/wslg"}
 
 // exposesDriveMounts reports whether the cleaned POSIX path p is, on a
 // Windows daemon, one of the drive-mount dirs, a parent of one, or inside

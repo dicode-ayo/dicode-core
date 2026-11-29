@@ -1076,3 +1076,46 @@ func TestValidate_EngineHomeDirsCaseSensitiveOffDarwin(t *testing.T) {
 		t.Errorf("/Users/me/.Docker must be denied on macOS")
 	}
 }
+
+func TestValidate_SymlinkedRootDoesNotWiden(t *testing.T) {
+	withHostOS(t, "linux")
+	withResolver(t, prefixResolver(map[string]string{"/tmp/shared": "/"}))
+	for _, v := range []string{"/var/run/docker.sock:/s", "/etc:/x"} {
+		if err := Validate(&task.DockerConfig{Volumes: []string{v}}, Policy{AllowedVolumeRoots: []string{"/tmp/shared"}}); err == nil {
+			t.Errorf("%q admitted through a root symlinked to /", v)
+		}
+	}
+	withResolver(t, prefixResolver(map[string]string{"/tmp/shared": "/srv"}))
+	if err := Validate(&task.DockerConfig{Volumes: []string{"/srv/data:/d"}}, Policy{AllowedVolumeRoots: []string{"/tmp/shared"}}); err != nil {
+		t.Errorf("source under a symlinked root's target rejected: %v", err)
+	}
+}
+
+func TestValidate_DriveJunctionRootToDriveRootDoesNotWiden(t *testing.T) {
+	withHostOS(t, "windows")
+	withResolver(t, func(p string) (string, error) {
+		if strings.EqualFold(filepath.ToSlash(p), "c:/data") {
+			return `C:\`, nil
+		}
+		return "", fs.ErrNotExist
+	})
+	if err := Validate(&task.DockerConfig{Volumes: []string{`C:\Windows:/w`}}, Policy{AllowedVolumeRoots: []string{`C:\data`}}); err == nil {
+		t.Errorf("junction root to C:\\ admitted C:\\Windows")
+	}
+}
+
+func TestValidate_OrbStackAndPodmanMachineDirs(t *testing.T) {
+	withHostOS(t, "darwin")
+	for _, v := range []string{"/Users/alice/.orbstack/run:/s", "/var/folders/ab/xyz/T/podman:/s", "/private/var/folders/ab/xyz/T:/t", "/var/folders:/f"} {
+		if err := Validate(&task.DockerConfig{Volumes: []string{v}}, Policy{}); err == nil {
+			t.Errorf("%q must be denied on macOS", v)
+		}
+	}
+}
+
+func TestValidate_WindowsHostWSLg(t *testing.T) {
+	withHostOS(t, "windows")
+	if err := Validate(&task.DockerConfig{Volumes: []string{"/mnt/wslg:/x"}}, Policy{}); err == nil {
+		t.Errorf("/mnt/wslg must be denied on a Windows daemon")
+	}
+}

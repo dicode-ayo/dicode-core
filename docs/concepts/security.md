@@ -750,7 +750,8 @@ denies everything dangerous, so the floor is fail-closed even if unconfigured.
   `docker.raw.sock`) and the per-user engine directories under `/home/<user>`,
   `/Users/<user>` or `/var/home/<user>` (`.docker`, `Library/Containers/com.docker.docker`,
   `.local/share/containers`, `.local/share/docker`, `.config/containers`,
-  `.colima`, `.rd`, `.lima`) and their parents below the home directory (a
+  `.colima`, `.rd`, `.lima`, `.orbstack`), the macOS podman machine socket
+  directory `$TMPDIR/podman` and its parents under `/var/folders`, and their parents below the home directory (a
   whole home-directory mount is not caught; use `allowed_volume_roots`); on a Windows daemon, any source with a `pipe` path
   segment; any source that passes through a symlink (or, on Windows, a
   junction) whose target does not exist, since the engine would create it;
@@ -778,6 +779,7 @@ denies everything dangerous, so the floor is fail-closed even if unconfigured.
   `/host_mnt/c/…` — which are
   treated as the drive path `C:\…` and denied the same way — and their
   parents (`/mnt`, `/mnt/host`, `/host_mnt`, `/run/desktop/mnt/host`, `/`)
+  plus `/mnt/wslg` (WSLg GUI sockets)
   and anything under those dirs or `/mnt/wsl` (Docker Desktop's bind-mount
   staging) that is not a drive alias, which are denied even under an allowed
   POSIX root. POSIX sources containing `\` are denied on a Windows daemon.
@@ -810,7 +812,10 @@ allowlist mode**: every bind-mount source must resolve inside one of the listed
 Roots may be POSIX paths (`/srv/data`) or Windows drive paths (`C:\srv`,
 `C:/srv`); both forms are accepted on every OS. UNC roots (`\\server\share`,
 `//server/share`) are rejected at load, since UNC sources are always denied. On a macOS daemon
-POSIX roots match case-insensitively. A POSIX root only admits POSIX
+POSIX roots match case-insensitively. A root also matches in its
+symlink-resolved form, but a root that resolves to a filesystem root (`/`,
+`C:\`) does not widen that way, and a source admitted only through a resolved
+POSIX root is still checked against the denylist. A POSIX root only admits POSIX
 sources and a drive-letter root only admits drive-letter sources. Drive paths
 compare case-insensitively after `\` → `/` and `..` cleaning, so under root
 `C:\srv` the source `c:/SRV/data` is admitted and `C:\srv\..\Windows` is not.
