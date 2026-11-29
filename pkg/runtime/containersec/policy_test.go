@@ -1,6 +1,7 @@
 package containersec
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -359,17 +360,42 @@ func TestNormalizeCap(t *testing.T) {
 	}
 }
 
-// withHostOS forces the daemon OS seen by the policy for one test.
+// withHostOS forces the daemon OS seen by the policy for one test. A forced
+// OS other than the test's own has no filesystem here, so nothing resolves.
 func withHostOS(t *testing.T, goos string) {
 	t.Helper()
 	prev := hostOS
 	hostOS = goos
 	t.Cleanup(func() { hostOS = prev })
+	if goos != runtime.GOOS {
+		withResolver(t, func(string) (string, error) { return "", fs.ErrNotExist })
+	}
+}
+
+// withResolver replaces the symlink resolver for one test.
+func withResolver(t *testing.T, fn func(string) (string, error)) {
+	t.Helper()
+	prev := resolveExisting
+	resolveExisting = fn
+	t.Cleanup(func() { resolveExisting = prev })
+}
+
+// prefixResolver fakes symlinked directories: each key prefix of a
+// slash-form path resolves to its value.
+func prefixResolver(links map[string]string) func(string) (string, error) {
+	return func(p string) (string, error) {
+		p = filepath.ToSlash(p)
+		for from, to := range links {
+			if p == from || strings.HasPrefix(p, from+"/") {
+				return to + strings.TrimPrefix(p, from), nil
+			}
+		}
+		return p, nil
+	}
 }
 
 // TestValidate_WindowsHostPOSIXSources pins that POSIX sources are judged
-// in the engine's namespace on a Windows daemon, where filepath would
-// otherwise rewrite them into drive paths that miss the denylist.
+// in the engine's namespace on a Windows daemon.
 func TestValidate_WindowsHostPOSIXSources(t *testing.T) {
 	withHostOS(t, "windows")
 	for _, v := range []string{
@@ -471,5 +497,121 @@ func TestIsAbsVolumeRoot(t *testing.T) {
 		if got := IsAbsVolumeRoot(tt.in); got != tt.want {
 			t.Errorf("IsAbsVolumeRoot(%q) = %v, want %v", tt.in, got, tt.want)
 		}
+	}
+}
+
+// TestValidate_WindowsHostDriveAliases pins that the engines' POSIX
+// spellings of a host drive are judged as drive paths on a Windows daemon.
+func TestValidate_WindowsHostDriveAliases(t *testing.T) {
+	withHostOS(t, "windows")
+	for _, v := range []string{
+		"/c/Windows:/w",
+		"//c/Windows:/w",
+		"/mnt/c/Users:/u",
+		"/mnt/host/c:/x",
+		"/host_mnt/c/x:/x",
+		"/C:/x",
+	} {
+		t.Run(v, func(t *testing.T) {
+			err := Validate(&task.DockerConfig{Volumes: []string{v}}, Policy{})
+			if err == nil {
+				t.Fatalf("drive alias must be denied by default")
+			}
+			src, _, _ := strings.Cut(v, ":")
+			if !strings.Contains(err.Error(), "Windows drive path") || !strings.Contains(err.Error(), `"`+src+`"`) {
+				t.Errorf("error %q does not name the drive-path denial of %q", err, src)
+			}
+		})
+	}
+	for _, root := range []string{`C:\srv`, "/c/srv", "/mnt/c/srv"} {
+		if err := Validate(&task.DockerConfig{Volumes: []string{"/c/srv/data:/d", "/mnt/host/c/srv:/e"}}, Policy{AllowedVolumeRoots: []string{root}}); err != nil {
+			t.Errorf("drive alias inside root %q rejected: %v", root, err)
+		}
+	}
+	if err := Validate(&task.DockerConfig{Volumes: []string{"/c/srv/../Windows:/w"}}, Policy{AllowedVolumeRoots: []string{`C:\srv`}}); err == nil {
+		t.Errorf("drive alias traversal out of the root admitted")
+	}
+	if err := Validate(&task.DockerConfig{Volumes: []string{"/mnt/c/x:/x"}}, Policy{AllowedVolumeRoots: []string{"/mnt"}}); err == nil {
+		t.Errorf("non-alias POSIX root /mnt must not admit drive alias /mnt/c/x")
+	}
+	if err := Validate(&task.DockerConfig{Volumes: []string{"/srv/data:/d", "/mnt/cdrom:/m"}}, Policy{}); err != nil {
+		t.Errorf("multi-letter first segment must stay a POSIX path: %v", err)
+	}
+	if err := Validate(&task.DockerConfig{Volumes: []string{"/c"}}, Policy{}); err != nil {
+		t.Errorf("anonymous volume /c rejected: %v", err)
+	}
+}
+
+func TestValidate_LinuxHostDriveAliasIsPOSIX(t *testing.T) {
+	withHostOS(t, "linux")
+	if err := Validate(&task.DockerConfig{Volumes: []string{"/c/x:/x", "/mnt/c/x:/x"}}, Policy{}); err != nil {
+		t.Errorf("/c/x is an ordinary POSIX path off Windows: %v", err)
+	}
+}
+
+// TestValidate_DriveSourceResolvingOffDrive pins that a drive source whose
+// symlinks resolve to a non-drive path (UNC, volume GUID) is denied.
+func TestValidate_DriveSourceResolvingOffDrive(t *testing.T) {
+	withHostOS(t, "windows")
+	withResolver(t, func(string) (string, error) { return `\\localhost\c$\Windows`, nil })
+	for _, v := range []string{`C:\srv\link:/x`, "/c/srv/link:/x"} {
+		err := Validate(&task.DockerConfig{Volumes: []string{v}}, Policy{AllowedVolumeRoots: []string{`C:\srv`}})
+		if err == nil || !strings.Contains(err.Error(), "outside a Windows drive path") {
+			t.Errorf("%q: expected off-drive resolution denial, got %v", v, err)
+		}
+	}
+}
+
+// TestValidate_DenylistChecksLexicalAndResolved pins that a sensitive
+// source is denied whether its lexical or its resolved form is sensitive.
+func TestValidate_DenylistChecksLexicalAndResolved(t *testing.T) {
+	withHostOS(t, "darwin")
+	withResolver(t, prefixResolver(map[string]string{
+		"/etc":     "/private/etc",
+		"/var/run": "/private/var/run",
+		"/proc":    "/Volumes/x/proc",
+	}))
+	for _, v := range []string{
+		"/etc:/x",
+		"/etc/hosts:/x",
+		"/var/run/docker.sock:/s",
+		"/proc:/p",
+		"/private/etc:/x",
+		"/private/var/run:/x",
+	} {
+		err := Validate(&task.DockerConfig{Volumes: []string{v}}, Policy{})
+		if err == nil || !strings.Contains(err.Error(), "volumes") {
+			t.Errorf("%q: expected volume rejection, got %v", v, err)
+		}
+	}
+}
+
+// TestValidate_AllowedRootUnderSymlink pins that a POSIX root reached
+// through a symlink (macOS /tmp → /private/tmp) admits sources under it.
+func TestValidate_AllowedRootUnderSymlink(t *testing.T) {
+	withHostOS(t, "darwin")
+	withResolver(t, prefixResolver(map[string]string{"/tmp": "/private/tmp"}))
+	policy := Policy{AllowedVolumeRoots: []string{"/tmp"}}
+	if err := Validate(&task.DockerConfig{Volumes: []string{"/tmp/data:/d", "/private/tmp/x:/x"}}, policy); err != nil {
+		t.Errorf("source under symlinked root rejected: %v", err)
+	}
+	if err := Validate(&task.DockerConfig{Volumes: []string{"/tmp/../etc:/x"}}, policy); err == nil {
+		t.Errorf("traversal out of symlinked root admitted")
+	}
+}
+
+// TestValidate_LetterNamedVolume pins that "x:/data" is the named volume x,
+// while a backslash drive prefix is always a host path.
+func TestValidate_LetterNamedVolume(t *testing.T) {
+	for _, goos := range []string{"linux", "windows"} {
+		t.Run(goos, func(t *testing.T) {
+			withHostOS(t, goos)
+			if err := Validate(&task.DockerConfig{Volumes: []string{"x:/data", "Y:/data"}}, Policy{}); err != nil {
+				t.Errorf("single-letter named volume rejected: %v", err)
+			}
+			if err := Validate(&task.DockerConfig{Volumes: []string{`C:\data`}}, Policy{}); err == nil {
+				t.Errorf(`C:\data must be denied as a drive path`)
+			}
+		})
 	}
 }

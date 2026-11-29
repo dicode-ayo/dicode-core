@@ -130,7 +130,7 @@ jobs:
       - name: Test container volume policy and allowed roots
         shell: bash
         run: |
-          tests="TestValidate_DefaultDeny TestValidate_OperatorOptIn TestValidate_WindowsHostPOSIXSources TestValidate_DriveLetterSourceDeniedByDefault TestValidate_DriveLetterAllowlist TestIsAbsVolumeRoot TestLoad_ContainerSecurity"
+          tests="TestValidate_DefaultDeny TestValidate_OperatorOptIn TestValidate_WindowsHostPOSIXSources TestValidate_DriveLetterSourceDeniedByDefault TestValidate_DriveLetterAllowlist TestValidate_WindowsHostDriveAliases TestValidate_LinuxHostDriveAliasIsPOSIX TestValidate_DriveSourceResolvingOffDrive TestValidate_DenylistChecksLexicalAndResolved TestValidate_AllowedRootUnderSymlink TestValidate_LetterNamedVolume TestIsAbsVolumeRoot TestLoad_ContainerSecurity"
           skipped="TestValidate_SymlinkEscape"
           go test ./pkg/runtime/containersec/ ./pkg/config/ -run "^($(echo $tests $skipped | tr ' ' '|'))\$" -v -timeout 300s | tee containersec.log
           for t in $tests; do grep -q -- "--- PASS: $t " containersec.log; done
