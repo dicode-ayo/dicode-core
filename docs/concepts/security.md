@@ -742,8 +742,11 @@ denies everything dangerous, so the floor is fail-closed even if unconfigured.
   `/root`, `/run`, `/var/run`, `/private/etc`, `/private/var/run`,
   `/var/lib/docker`, `/var/lib/containers`, and any parent of those other than
   `/` itself (`/var`, `/var/lib`, `/private`); the docker/podman control
-  sockets and the `docker_engine` pipe (by subtree **and** case-insensitive
-  basename); any source with a `pipe` path segment; and all relative sources.
+  sockets (by subtree **and** case-insensitive basename: `docker_engine`, or
+  any `*.sock` name containing `docker` or `podman`, such as Docker Desktop's
+  `docker.raw.sock`); on a Windows daemon, any source with a `pipe` path
+  segment; any source that passes through a symlink whose target does not
+  exist (the engine would create it); and all relative sources.
   The denylist is checked against both the `..`-cleaned source and its
   symlink-resolved form, so resolution cannot move a path out of it (macOS
   `/etc` → `/private/etc`). On a macOS daemon it is matched case-insensitively,
@@ -753,7 +756,7 @@ denies everything dangerous, so the floor is fail-closed even if unconfigured.
 - Windows drive-letter bind-mount sources (`C:\Users\x:/data`,
   `C:/Users/x:/data`). A `C:\` prefix is always a drive path. A `C:/` prefix is
   one only when another `:` follows it, and, off Windows, that third field is
-  not just mount options (`ro`, `rw`, `z`, `Z`, `nocopy`, …). So the policy
+  just a mount-option field (no `/` or `\`, such as `ro` or `rw,Z`). So the policy
   treats `x:/data` and, on a Linux/macOS daemon, `x:/data:ro` as the named
   volume `x` (an engine may still reject a one-letter volume name), while
   `C:/Users/x:/data` is a host path, never a named volume `C`. On a Windows
@@ -761,8 +764,9 @@ denies everything dangerous, so the floor is fail-closed even if unconfigured.
 - On a Windows daemon, the engines' POSIX spellings of a host drive — `/c/…`
   (and `//c/…`), `/mnt/c/…`, `/mnt/host/c/…`, `/host_mnt/c/…` — which are
   treated as the drive path `C:\…` and denied the same way — and their
-  parents `/mnt`, `/mnt/host` and `/host_mnt`, which hold every host drive.
-- Drive-relative sources (`C:foo:/data`) on every OS.
+  parents `/mnt`, `/mnt/host` and `/host_mnt`, which hold every host drive and
+  are denied even under an allowed POSIX root.
+- Drive-relative sources (`C:foo:/data`, `C::/data`) on every OS.
 - On a Windows daemon, every other source starting with `//` or `\\` (UNC
   shares, `//./pipe/docker_engine`), even under an allowed root.
 

@@ -643,13 +643,28 @@ func TestValidate_PipeAndEngineSocketNames(t *testing.T) {
 	for _, goos := range []string{"linux", "darwin", "windows"} {
 		t.Run(goos, func(t *testing.T) {
 			withHostOS(t, goos)
-			for _, v := range []string{"/srv/docker_engine:/x", "/srv/pipe/x:/x", "/srv/x/pipe:/x", "/srv/Docker.Sock:/s"} {
+			for _, v := range []string{
+				"/srv/docker_engine:/x",
+				"/srv/Docker.Sock:/s",
+				"/Users/me/Library/Containers/com.docker.docker/Data/docker.raw.sock:/s",
+				"/Users/me/.docker/run/docker-cli.sock:/s",
+				"/srv/podman-machine-default-api.sock:/s",
+			} {
 				if err := Validate(&task.DockerConfig{Volumes: []string{v}}, Policy{}); err == nil {
 					t.Errorf("%q must be denied", v)
 				}
 			}
-			if err := Validate(&task.DockerConfig{Volumes: []string{"/srv/pipeline:/x"}}, Policy{}); err != nil {
-				t.Errorf("/srv/pipeline is not a pipe segment: %v", err)
+			for _, v := range []string{"/srv/pipeline:/x", "/srv/app.sock:/x"} {
+				if err := Validate(&task.DockerConfig{Volumes: []string{v}}, Policy{}); err != nil {
+					t.Errorf("%q rejected: %v", v, err)
+				}
+			}
+			pipeErr := Validate(&task.DockerConfig{Volumes: []string{"/srv/pipe/x:/x"}}, Policy{})
+			if goos == "windows" && pipeErr == nil {
+				t.Errorf("pipe segment must be denied on a Windows daemon")
+			}
+			if goos != "windows" && pipeErr != nil {
+				t.Errorf("pipe segment rejected on %s: %v", goos, pipeErr)
 			}
 		})
 	}
@@ -749,10 +764,10 @@ func TestValidate_LetterNamedVolumeWithOpts(t *testing.T) {
 	for _, goos := range []string{"linux", "darwin"} {
 		t.Run(goos, func(t *testing.T) {
 			withHostOS(t, goos)
-			if err := Validate(&task.DockerConfig{Volumes: []string{"c:/data:ro", "x:/data:rw,Z", "y:/d:nocopy,rprivate"}}, Policy{}); err != nil {
+			if err := Validate(&task.DockerConfig{Volumes: []string{"c:/data:ro", "x:/data:rw,Z", "y:/d:nocopy,rprivate", "c:/data:idmap"}}, Policy{}); err != nil {
 				t.Errorf("one-letter named volume with options rejected: %v", err)
 			}
-			for _, v := range []string{"C:/Users/x:/data:ro", "C:/Users/x:/data", "c:/data:bogus", "c:/data:"} {
+			for _, v := range []string{"C:/Users/x:/data:ro", "C:/Users/x:/data", "c:/data:"} {
 				if err := Validate(&task.DockerConfig{Volumes: []string{v}}, Policy{}); err == nil {
 					t.Errorf("%q must be read as a drive path", v)
 				}
@@ -769,7 +784,7 @@ func TestValidate_DriveRelativeSourceDenied(t *testing.T) {
 	for _, goos := range []string{"linux", "windows"} {
 		t.Run(goos, func(t *testing.T) {
 			withHostOS(t, goos)
-			for _, v := range []string{"C:foo:/data", "c:..:/x", " D:x:/y:ro"} {
+			for _, v := range []string{"C:foo:/data", "c:..:/x", " D:x:/y:ro", "C::/data"} {
 				err := Validate(&task.DockerConfig{Volumes: []string{v}}, Policy{})
 				if err == nil || !strings.Contains(err.Error(), "drive-relative") {
 					t.Errorf("%q: expected drive-relative denial, got %v", v, err)
@@ -795,5 +810,34 @@ func TestValidate_WindowsHostDriveMountParents(t *testing.T) {
 	withHostOS(t, "linux")
 	if err := Validate(&task.DockerConfig{Volumes: []string{"/mnt:/x"}}, Policy{}); err != nil {
 		t.Errorf("/mnt on a linux host rejected: %v", err)
+	}
+}
+
+func TestValidate_WindowsHostDriveMountParentsUnderRoot(t *testing.T) {
+	withHostOS(t, "windows")
+	for _, root := range []string{"/mnt", "/"} {
+		if err := Validate(&task.DockerConfig{Volumes: []string{"/mnt:/x"}}, Policy{AllowedVolumeRoots: []string{root}}); err == nil {
+			t.Errorf("/mnt admitted under POSIX root %q on a Windows daemon", root)
+		}
+	}
+}
+
+func TestValidate_DanglingSymlinkDenied(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX sources are not host paths on a Windows daemon")
+	}
+	root := t.TempDir()
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(filepath.Join(root, "missing", "target"), link); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+	for _, p := range []Policy{{}, {AllowedVolumeRoots: []string{root}}} {
+		err := Validate(&task.DockerConfig{Volumes: []string{link + "/x:/x"}}, p)
+		if err == nil || !strings.Contains(err.Error(), "missing target") {
+			t.Errorf("policy %+v: expected dangling-symlink denial, got %v", p, err)
+		}
+	}
+	if err := Validate(&task.DockerConfig{Volumes: []string{filepath.Join(root, "new", "dir") + ":/x"}}, Policy{AllowedVolumeRoots: []string{root}}); err != nil {
+		t.Errorf("missing path without a symlink rejected: %v", err)
 	}
 }

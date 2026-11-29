@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -231,8 +232,8 @@ func checkVolume(spec string, p Policy) string {
 	if drive, ok := driveAlias(cleaned); ok {
 		return checkDriveVolume(src, drive, p)
 	}
-	if hostOS == "windows" && len(p.AllowedVolumeRoots) == 0 && driveMountParents[cleaned] {
-		return fmt.Sprintf("docker.volumes source %q contains the Windows host drive mounts (allow explicitly with container_security.allowed_volume_roots)", src)
+	if hostOS == "windows" && driveMountParents[cleaned] {
+		return fmt.Sprintf("docker.volumes source %q contains the Windows host drive mounts; mount a drive path under a drive-letter allowed root instead", src)
 	}
 	resolved, err := resolvePOSIXSource(cleaned)
 	if err != nil {
@@ -288,14 +289,24 @@ func checkSensitivePOSIX(src, cand string) string {
 	}
 	// Control sockets relocated outside the standard dirs (e.g. a custom
 	// DOCKER_HOST socket path) are still recognizable by name.
-	switch strings.ToLower(path.Base(cand)) {
-	case "docker.sock", "podman.sock", "docker_engine":
+	if isEngineSocketName(path.Base(cand)) {
 		return fmt.Sprintf("docker.volumes source %q resolves to a container-runtime control socket (%q)", src, cand)
 	}
-	if strings.Contains(strings.ToLower(cand)+"/", "/pipe/") {
+	if hostOS == "windows" && strings.Contains(strings.ToLower(cand)+"/", "/pipe/") {
 		return fmt.Sprintf("docker.volumes source %q resolves to a named-pipe path (%q)", src, cand)
 	}
 	return ""
+}
+
+// isEngineSocketName reports whether base names a docker/podman control
+// socket or pipe: docker.sock, docker.raw.sock, podman-machine-default-api.sock,
+// docker_engine, …
+func isEngineSocketName(base string) bool {
+	b := strings.ToLower(base)
+	if b == "docker_engine" {
+		return true
+	}
+	return strings.HasSuffix(b, ".sock") && (strings.Contains(b, "docker") || strings.Contains(b, "podman"))
 }
 
 // checkDriveVolume validates a bind-mount source naming a Windows drive path
@@ -354,16 +365,6 @@ func splitVolumeSpec(spec string) (src string, hasDest bool) {
 	return strings.TrimSpace(drive + src), hasDest
 }
 
-// mountOpts are the docker/podman volume options a third spec field may carry.
-var mountOpts = map[string]bool{
-	"ro": true, "rw": true, "z": true, "Z": true, "nocopy": true,
-	"consistent": true, "cached": true, "delegated": true,
-	"shared": true, "slave": true, "private": true,
-	"rshared": true, "rslave": true, "rprivate": true,
-	"U": true, "O": true, "noexec": true, "exec": true,
-	"nosuid": true, "suid": true, "nodev": true, "dev": true,
-}
-
 // isNamedWithOpts reports whether "x:/dest:opts" is, on a non-Windows
 // daemon, a one-letter named volume with mount options.
 func isNamedWithOpts(s string) bool {
@@ -374,12 +375,7 @@ func isNamedWithOpts(s string) bool {
 	if len(parts) != 3 {
 		return false
 	}
-	for _, o := range strings.Split(parts[2], ",") {
-		if !mountOpts[strings.TrimSpace(o)] {
-			return false
-		}
-	}
-	return true
+	return parts[2] != "" && !strings.ContainsAny(parts[2], `/\`)
 }
 
 // hostOS is the daemon's OS. It decides which source form names the host's
@@ -400,9 +396,10 @@ var driveAliasRe = regexp.MustCompile(`^/(?:mnt/(?:host/)?|host_mnt/)?([A-Za-z])
 // uncDriveAliasRe matches the "//c/x" spelling of the /c drive alias.
 var uncDriveAliasRe = regexp.MustCompile(`^//[A-Za-z](?:/|$)`)
 
-// driveRelRe matches a drive-relative Windows path ("C:foo"), which podman
-// on Windows resolves against the current directory of that drive.
-var driveRelRe = regexp.MustCompile(`^[A-Za-z]:[^\\/:]`)
+// driveRelRe matches a drive-relative Windows path ("C:foo", "C::/dst"),
+// which podman on Windows resolves against the current directory of that
+// drive.
+var driveRelRe = regexp.MustCompile(`^[A-Za-z]:(?:[^\\/:]|:)`)
 
 // driveMountParents are the POSIX directories that hold every host drive
 // on a Windows daemon's engine VM.
@@ -447,6 +444,9 @@ func resolvePOSIXSource(cleaned string) (string, error) {
 	if hostOS == "windows" {
 		return cleaned, nil
 	}
+	if link := danglingLink(cleaned); link != "" {
+		return "", fmt.Errorf("%s is a symlink to a missing target, which the engine would create", link)
+	}
 	r, err := resolveExisting(filepath.FromSlash(cleaned))
 	if errors.Is(err, fs.ErrNotExist) {
 		return cleaned, nil
@@ -459,6 +459,31 @@ func resolvePOSIXSource(cleaned string) (string, error) {
 	}
 	return cleaned, nil
 }
+
+// danglingLink returns the first existing component of the slash-form path
+// p that is a symlink whose target does not exist, or "".
+func danglingLink(p string) string {
+	cur := ""
+	for _, seg := range strings.Split(strings.TrimPrefix(p, "/"), "/") {
+		cur += "/" + seg
+		fi, err := lstat(filepath.FromSlash(cur))
+		if err != nil {
+			return ""
+		}
+		if fi.Mode()&fs.ModeSymlink != 0 {
+			if _, err := stat(filepath.FromSlash(cur)); errors.Is(err, fs.ErrNotExist) {
+				return cur
+			}
+		}
+	}
+	return ""
+}
+
+// lstat and stat are the filesystem probes danglingLink uses.
+var (
+	lstat = os.Lstat
+	stat  = os.Stat
+)
 
 // resolveDriveSource resolves the normalized drive path of src on a Windows
 // daemon. A path that resolves to something other than a drive path (a UNC
