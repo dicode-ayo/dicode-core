@@ -61,9 +61,9 @@ type Policy struct {
 	// engine's namespace on every daemon OS. Windows drive-letter sources
 	// ("C:\srv\x") are denied unless a drive-letter root covers them; a
 	// POSIX root never matches a drive source, nor the reverse. On a
-	// Windows daemon the POSIX drive aliases (/c/x, /mnt/c/x,
-	// /mnt/host/c/x, /host_mnt/c/x) count as drive paths, as sources and
-	// as roots.
+	// Windows daemon the POSIX drive aliases (/c/x, //c/x, /mnt/c/x,
+	// /mnt/host/c/x, /run/desktop/mnt/host/c/x, /host_mnt/c/x) count as
+	// drive paths, as sources and as roots.
 	AllowedVolumeRoots []string
 }
 
@@ -107,6 +107,7 @@ var sensitiveVolumeRoots = []string{
 	"/var/lib/containerd",
 	"/var/lib/buildkit",
 	"/var/lib/cri-o",
+	"/var/snap/docker", // snap-packaged docker state
 }
 
 // namedVolumeRe matches a docker/podman named volume (as opposed to a host

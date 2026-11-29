@@ -742,7 +742,7 @@ denies everything dangerous, so the floor is fail-closed even if unconfigured.
   `/root`, `/run`, `/var/run`, `/private/etc`, `/private/var/run`, `/var/root`,
   `/private/var/root`, `/System/Volumes/Data`,
   `/var/lib/docker`, `/var/lib/containers`, `/var/lib/containerd`,
-  `/var/lib/buildkit`, `/var/lib/cri-o`, and any parent of those other than
+  `/var/lib/buildkit`, `/var/lib/cri-o`, `/var/snap/docker`, and any parent of those other than
   `/` itself (`/var`, `/var/lib`, `/private`); the docker/podman control
   sockets (by subtree **and** case-insensitive basename: `docker_engine`, or
   any `*.sock` name containing `docker`, `podman`, `containerd`, `crio` or

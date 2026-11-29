@@ -1059,7 +1059,7 @@ func TestValidate_WindowsHostUNCAliasTraversalDenied(t *testing.T) {
 }
 
 func TestValidate_OtherRuntimeStateDirs(t *testing.T) {
-	for _, v := range []string{"/var/lib/containerd:/x", "/var/lib/buildkit/x:/x", "/var/lib/cri-o:/x"} {
+	for _, v := range []string{"/var/lib/containerd:/x", "/var/lib/buildkit/x:/x", "/var/lib/cri-o:/x", "/var/snap/docker:/x", "/var/snap:/x"} {
 		if err := Validate(&task.DockerConfig{Volumes: []string{v}}, Policy{}); err == nil {
 			t.Errorf("%q must be denied", v)
 		}
