@@ -1407,6 +1407,31 @@ container_security:
 		}
 	})
 
+	t.Run("POSIX and drive-letter allowed_volume_roots accepted on every OS", func(t *testing.T) {
+		cfg, err := Load(writeCfg(t, `
+container_security:
+  allowed_volume_roots: [/srv/x, 'C:\srv', 'd:/data']
+`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cfg.ContainerSecurity.AllowedVolumeRoots; len(got) != 3 || got[1] != `C:\srv` {
+			t.Errorf("AllowedVolumeRoots = %v", got)
+		}
+	})
+
+	for _, root := range []string{"srv/x", "./x", "C:srv"} {
+		t.Run("non-absolute allowed_volume_roots rejected: "+root, func(t *testing.T) {
+			_, err := Load(writeCfg(t, `
+container_security:
+  allowed_volume_roots: ['`+root+`']
+`))
+			if err == nil || !strings.Contains(err.Error(), "allowed_volume_roots") {
+				t.Errorf("expected allowed_volume_roots validation error, got %v", err)
+			}
+		})
+	}
+
 	t.Run("empty allowed_cap_add entry rejected", func(t *testing.T) {
 		_, err := Load(writeCfg(t, `
 container_security:

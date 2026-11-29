@@ -738,11 +738,64 @@ denies everything dangerous, so the floor is fail-closed even if unconfigured.
   insensitive)
 - `security_opt` that disables a sandbox layer: `seccomp=unconfined`,
   `apparmor=unconfined`, `label=disable`, `systempaths=unconfined`, `unmask=…`
-- bind-mount sources resolving (after `..`/symlink cleaning) to `/` or under
-  `/proc`, `/sys`, `/etc`, `/dev`, `/boot`, `/root`, `/run`, `/var/run`,
-  `/var/lib/docker`, `/var/lib/containers`; the docker/podman control sockets
-  (by subtree **and** basename); and all relative sources. Named/anonymous
+- bind-mount sources at `/` or under `/proc`, `/sys`, `/etc`, `/dev`, `/boot`,
+  `/root`, `/run`, `/var/run`, `/private/etc`, `/private/var/run`, `/var/root`,
+  `/private/var/root`, `/System/Volumes/Data`,
+  `/var/lib/docker`, `/var/lib/containers`, `/var/lib/containerd`,
+  `/var/lib/buildkit`, `/var/lib/cri-o`, `/var/snap/docker`, and any parent of those other than
+  `/` itself (`/var`, `/var/lib`, `/private`); the docker/podman control
+  sockets (by subtree **and** case-insensitive basename: `docker_engine`, or
+  any `*.sock` name containing `docker`, `podman`, `containerd`, `crio` or
+  `buildkit`, such as Docker Desktop's
+  `docker.raw.sock`) and the per-user engine directories under `/home/<user>`,
+  `/Users/<user>` or `/var/home/<user>` (`.docker`, `Library/Containers/com.docker.docker`,
+  `.local/share/containers`, `.local/share/docker`, `.config/containers`,
+  `.colima`, `.rd`, `.lima`, `.orbstack`), the macOS podman machine socket
+  directory `$TMPDIR/podman` and its parents under `/var/folders`, and their parents below the home directory; engine socket and
+  state paths such as `.docker/run`, `.docker/desktop`, `.docker/config.json`,
+  `.local/share/containers` or `.colima` are matched wherever the home is (a
+  whole home-directory mount is not caught; use `allowed_volume_roots`); on a Windows daemon, any source with a `pipe` path
+  segment; any source that passes through a symlink (or, on Windows, a
+  junction) whose target does not exist, since the engine would create it;
+  sources with leading or trailing whitespace (engines don't trim it); and all
+  relative sources.
+  The denylist is checked against both the `..`-cleaned source and its
+  symlink-resolved form, so resolution cannot move a path out of it (macOS
+  `/etc` → `/private/etc`). On a macOS daemon it is matched case-insensitively,
+  as APFS is, so `/private/ETC` is denied too. A source whose resolution fails
+  for any reason other than not existing yet (for example `EACCES` on an
+  ancestor the daemon user cannot traverse, `ENOTDIR`, `ELOOP`) is denied,
+  because the policy cannot tell what the engine would mount; a mount that
+  resolved this way before still needs a path the daemon can resolve. Named/anonymous
   volumes remain allowed.
+- Windows drive-letter bind-mount sources (`C:\Users\x:/data`,
+  `C:/Users/x:/data`). A `C:\` prefix is always a drive path. A `C:/` prefix is
+  one only when another `:` follows it, and, off Windows, that third field is
+  not just a mount-option field (no `/` or `\`, such as `ro` or `rw,Z`). So the policy
+  treats `x:/data` and, on a Linux/macOS daemon, `x:/data:ro` as the named
+  volume `x` (an engine may still reject a one-letter volume name), while
+  `C:/Users/x:/data` is a host path, never a named volume `C`. On a Windows
+  daemon `c:/data:ro` is the drive path `c:/data`.
+- On a Windows daemon, the engines' POSIX spellings of a host drive — `/c/…`
+  (and `//c/…`), `/mnt/c/…`, `/mnt/host/c/…`, `/run/desktop/mnt/host/c/…`,
+  `/host_mnt/c/…` — which are
+  treated as the drive path `C:\…` and denied the same way — and their
+  parents (`/mnt`, `/mnt/host`, `/host_mnt`, `/run/desktop/mnt/host`, `/`)
+  plus `/mnt/wslg` (WSLg GUI sockets)
+  and anything under those dirs or `/mnt/wsl` (Docker Desktop's bind-mount
+  staging) that is not a drive alias, which are denied even under an allowed
+  POSIX root. POSIX sources containing `\` are denied on a Windows daemon.
+- Drive-relative sources (`C:foo:/data`, `C::/data`) on every OS.
+- On a Windows daemon, every other source starting with `//` or `\\` (UNC
+  shares, `//./pipe/docker_engine`), even under an allowed root.
+
+POSIX sources (`/…`) are cleaned and compared with POSIX semantics in the
+container engine's namespace on every daemon OS — on a Windows daemon,
+`/etc:/x` names the `/etc` of Docker Desktop's Linux VM, and is denied like it
+is on Linux. Symlinks are resolved only for sources that name the daemon
+host's own filesystem: POSIX sources on Linux/macOS, drive-letter sources on
+Windows. A drive-letter source that resolves to something other than a drive
+path (a UNC share or volume-GUID target) is denied.
 
 **Operator opt-out** — the top-level `container_security` block in `dicode.yaml`:
 
@@ -757,6 +810,23 @@ container_security:
 When `allowed_volume_roots` is non-empty the policy switches to **strict
 allowlist mode**: every bind-mount source must resolve inside one of the listed
 (absolute) roots, and an explicitly listed root overrides the built-in denylist.
+
+Roots may be POSIX paths (`/srv/data`) or Windows drive paths (`C:\srv`,
+`C:/srv`); both forms are accepted on every OS. UNC roots (`\\server\share`,
+`//server/share`) are rejected at load, since UNC sources are always denied. On a macOS daemon
+POSIX roots match case-insensitively. A root also matches in its
+symlink-resolved form, but a root that resolves to a filesystem root (`/`,
+`C:\`) does not widen that way, and a source admitted only through a resolved
+POSIX root is still checked against the denylist. A POSIX root only admits POSIX
+sources and a drive-letter root only admits drive-letter sources. Drive paths
+compare case-insensitively after `\` → `/` and `..` cleaning, so under root
+`C:\srv` the source `c:/SRV/data` is admitted and `C:\srv\..\Windows` is not.
+A drive-letter root is the only way to admit a drive-letter source; on a
+Windows daemon a POSIX drive-alias root (`/c/srv`, `/mnt/c/srv`) counts as the
+drive root `C:\srv`. A root is also matched in its symlink-resolved form —
+POSIX roots on Linux/macOS, drive roots on Windows — so root `/tmp` admits
+sources that resolve under `/private/tmp`, and a junction root `C:\data` →
+`D:\data` admits sources under it.
 
 Podman additionally validates task-controlled argv values (image refs / flag
 values starting with `-`, control characters, env-key smuggling) before
@@ -1089,7 +1159,7 @@ Top-level security blocks in `Config` (siblings of `server:`, not nested under i
 | `container_security.allow_host_network` | bool | `false` | Permit `network_mode: host`/`container:`/`ns:` |
 | `container_security.allow_insecure_security_opt` | bool | `false` | Permit sandbox-disabling `security_opt` values |
 | `container_security.allowed_cap_add` | []string | `[]` | Capabilities tasks may `cap_add` (`["ALL"]` = any) |
-| `container_security.allowed_volume_roots` | []string | `[]` | Absolute host roots; non-empty = strict bind-mount allowlist |
+| `container_security.allowed_volume_roots` | []string | `[]` | Absolute roots, POSIX (`/srv/x`) or Windows drive (`C:\srv`); non-empty = strict bind-mount allowlist |
 
 ---
 

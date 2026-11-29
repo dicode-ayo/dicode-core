@@ -392,6 +392,18 @@ Runs in the `unauthenticated` project. Drives the real `dicode` binary
 | 2 | run --field auto-advances the wizard to success | Pre-supplied `--field` answers let a suspending task's wizard auto-advance to completion. |
 | 3 | resume with no args lists the suspended run | Bare `dicode resume` lists suspended runs rather than erroring. |
 
+### [container-security-volumes.spec.ts](container-security-volumes.spec.ts) — Container bind-mount policy (2 tests)
+
+Runs in the `unauthenticated` project. Fires the `volume-drive-letter` and
+`volume-posix-sensitive` docker fixtures; the container security policy
+rejects both before the docker runtime contacts any engine, so no docker
+install is needed.
+
+| # | Test | Verifies |
+|---|---|---|
+| 1 | a Windows drive-letter source is denied by the default policy | `C:\Users\x:/data` is treated as a Windows host path, not a named volume `C`, and the run fails with a `container security policy` log line naming the source. |
+| 2 | a sensitive POSIX source is denied by the default policy | `/etc:/x` fails with the sensitive-host-path violation. |
+
 ## Fixtures
 
 [fixtures/tasks/](fixtures/tasks/) — four test tasks exercising each trigger
