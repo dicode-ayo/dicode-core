@@ -15,7 +15,9 @@
 package containersec
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -201,6 +203,9 @@ func checkVolume(spec string, p Policy) string {
 	if src == "" {
 		return ""
 	}
+	if hostOS == "windows" && (strings.HasPrefix(src, "//") || strings.HasPrefix(src, `\\`)) && !uncDriveAliasRe.MatchString(src) {
+		return fmt.Sprintf("docker.volumes source %q is a UNC or named-pipe path; such host paths are always denied", src)
+	}
 	if isDrivePath(src) {
 		return checkDriveVolume(src, normalizeDrivePath(src), p)
 	}
@@ -223,14 +228,21 @@ func checkVolume(spec string, p Policy) string {
 	if drive, ok := driveAlias(cleaned); ok {
 		return checkDriveVolume(src, drive, p)
 	}
-	resolved := resolvePOSIXSource(cleaned)
+	resolved, err := resolvePOSIXSource(cleaned)
+	if err != nil {
+		return fmt.Sprintf("docker.volumes source %q could not be resolved: %v", src, err)
+	}
 
 	if len(p.AllowedVolumeRoots) > 0 {
 		for _, root := range p.AllowedVolumeRoots {
 			if !strings.HasPrefix(root, "/") {
 				continue
 			}
-			if within(path.Clean(root), resolved) || within(resolvePOSIXSource(path.Clean(root)), resolved) {
+			root = path.Clean(root)
+			if within(root, resolved) {
+				return ""
+			}
+			if r, err := resolvePOSIXSource(root); err == nil && within(r, resolved) {
 				return ""
 			}
 		}
@@ -248,26 +260,34 @@ func checkVolume(spec string, p Policy) string {
 }
 
 // checkSensitivePOSIX matches one form of a POSIX source against the
-// built-in denylist and the control-socket basenames.
+// built-in denylist and the control-socket names.
 func checkSensitivePOSIX(src, cand string) string {
+	key := cand
+	if hostOS == "darwin" {
+		key = strings.ToLower(cand) // APFS is case-insensitive
+	}
+	if key == "/" {
+		return fmt.Sprintf("docker.volumes source %q bind-mounts the host root filesystem (allow specific paths with container_security.allowed_volume_roots)", src)
+	}
 	for _, root := range sensitiveVolumeRoots {
-		// "/" only blocks bind-mounting the root itself; everything else
-		// blocks the path and its whole subtree.
 		if root == "/" {
-			if cand == "/" {
-				return fmt.Sprintf("docker.volumes source %q bind-mounts the host root filesystem (allow specific paths with container_security.allowed_volume_roots)", src)
-			}
 			continue
 		}
-		if within(root, cand) {
+		if within(root, key) {
 			return fmt.Sprintf("docker.volumes source %q resolves to sensitive host path %q (allow explicitly with container_security.allowed_volume_roots)", src, cand)
+		}
+		if within(key, root) {
+			return fmt.Sprintf("docker.volumes source %q resolves to %q, which contains sensitive host path %q (allow explicitly with container_security.allowed_volume_roots)", src, cand, root)
 		}
 	}
 	// Control sockets relocated outside the standard dirs (e.g. a custom
 	// DOCKER_HOST socket path) are still recognizable by name.
-	switch path.Base(cand) {
-	case "docker.sock", "podman.sock":
+	switch strings.ToLower(path.Base(cand)) {
+	case "docker.sock", "podman.sock", "docker_engine":
 		return fmt.Sprintf("docker.volumes source %q resolves to a container-runtime control socket (%q)", src, cand)
+	}
+	if strings.Contains(strings.ToLower(cand)+"/", "/pipe/") {
+		return fmt.Sprintf("docker.volumes source %q resolves to a named-pipe path (%q)", src, cand)
 	}
 	return ""
 }
@@ -277,22 +297,29 @@ func checkSensitivePOSIX(src, cand string) string {
 // are denied unless an operator lists a drive-letter allowed root covering
 // them.
 func checkDriveVolume(src, drive string, p Policy) string {
+	if len(p.AllowedVolumeRoots) == 0 {
+		if !isDrivePath(src) {
+			return fmt.Sprintf("docker.volumes source %q names Windows drive path %q; host-path bind mounts of Windows drive paths are denied by default (allow with container_security.allowed_volume_roots)", src, drive)
+		}
+		return fmt.Sprintf("docker.volumes source %q is a Windows drive path; host-path bind mounts of Windows drive paths are denied by default (allow with container_security.allowed_volume_roots)", src)
+	}
 	resolved, msg := resolveDriveSource(src, drive)
 	if msg != "" {
 		return msg
 	}
 	for _, root := range p.AllowedVolumeRoots {
-		if r, ok := driveRoot(root); ok && within(r, resolved) {
+		r, ok := driveRoot(root)
+		if !ok {
+			continue
+		}
+		if within(r, resolved) {
+			return ""
+		}
+		if rr, msg := resolveDriveSource(root, r); msg == "" && within(rr, resolved) {
 			return ""
 		}
 	}
-	if len(p.AllowedVolumeRoots) > 0 {
-		return fmt.Sprintf("docker.volumes source %q (resolved %q) is outside the configured container_security.allowed_volume_roots", src, resolved)
-	}
-	if !isDrivePath(src) {
-		return fmt.Sprintf("docker.volumes source %q names Windows drive path %q; host-path bind mounts of Windows drive paths are denied by default (allow with container_security.allowed_volume_roots)", src, drive)
-	}
-	return fmt.Sprintf("docker.volumes source %q is a Windows drive path; host-path bind mounts of Windows drive paths are denied by default (allow with container_security.allowed_volume_roots)", src)
+	return fmt.Sprintf("docker.volumes source %q (resolved %q) is outside the configured container_security.allowed_volume_roots", src, resolved)
 }
 
 // driveRoot returns the normalized drive path an allowed root covers: a
@@ -309,16 +336,44 @@ func driveRoot(root string) (string, bool) {
 
 // splitVolumeSpec returns the source of a volume spec and whether the spec
 // names a destination. A drive prefix belongs to the source: "C:\x" always,
-// "C:/x" only when another ":" follows, since "x:/data" is the named volume
-// x mounted at /data.
+// "C:/x" only when another ":" follows. "x:/data" is read as the named volume
+// x, and so is "x:/data:ro" off Windows when only mount options follow.
 func splitVolumeSpec(spec string) (src string, hasDest bool) {
 	s := strings.TrimLeft(spec, " \t")
 	drive := ""
-	if driveRe.MatchString(s) && (s[2] == '\\' || strings.Contains(s[3:], ":")) {
+	if driveRe.MatchString(s) && (s[2] == '\\' || (strings.Contains(s[3:], ":") && !isNamedWithOpts(s))) {
 		drive, s = s[:2], s[2:]
 	}
 	src, _, hasDest = strings.Cut(s, ":")
 	return strings.TrimSpace(drive + src), hasDest
+}
+
+// mountOpts are the docker/podman volume options a third spec field may carry.
+var mountOpts = map[string]bool{
+	"ro": true, "rw": true, "z": true, "Z": true, "nocopy": true,
+	"consistent": true, "cached": true, "delegated": true,
+	"shared": true, "slave": true, "private": true,
+	"rshared": true, "rslave": true, "rprivate": true,
+	"U": true, "O": true, "noexec": true, "exec": true,
+	"nosuid": true, "suid": true, "nodev": true, "dev": true,
+}
+
+// isNamedWithOpts reports whether "x:/dest:opts" is, on a non-Windows
+// daemon, a one-letter named volume with mount options.
+func isNamedWithOpts(s string) bool {
+	if hostOS == "windows" {
+		return false
+	}
+	parts := strings.Split(s, ":")
+	if len(parts) != 3 {
+		return false
+	}
+	for _, o := range strings.Split(parts[2], ",") {
+		if !mountOpts[strings.TrimSpace(o)] {
+			return false
+		}
+	}
+	return true
 }
 
 // hostOS is the daemon's OS. It decides which source form names the host's
@@ -338,6 +393,9 @@ var driveAliasRe = regexp.MustCompile(`^/(?:mnt/(?:host/)?|host_mnt/)?([A-Za-z])
 
 // driveAlias maps a cleaned POSIX path that aliases a host drive on a
 // Windows daemon to its normalized drive path ("/mnt/c/x" → "c:/x").
+// uncDriveAliasRe matches the "//c/x" spelling of the /c drive alias.
+var uncDriveAliasRe = regexp.MustCompile(`^//[A-Za-z](?:/|$)`)
+
 func driveAlias(cleaned string) (string, bool) {
 	if hostOS != "windows" {
 		return "", false
@@ -368,32 +426,40 @@ func normalizeDrivePath(p string) string {
 
 // resolvePOSIXSource takes a cleaned POSIX path (the engine's namespace on
 // every OS) and, on a non-Windows daemon where it also names the host
-// filesystem, resolves symlinks best-effort so a symlink pointing at /proc
-// cannot dodge the sensitive-path checks. Unresolvable paths fall back to
-// the cleaned form.
-func resolvePOSIXSource(cleaned string) string {
+// filesystem, resolves symlinks so a symlink pointing at /proc cannot dodge
+// the sensitive-path checks. A path with no existing ancestor keeps its
+// cleaned form; any other resolution failure is returned.
+func resolvePOSIXSource(cleaned string) (string, error) {
 	if hostOS == "windows" {
-		return cleaned
+		return cleaned, nil
 	}
-	if r, err := resolveExisting(filepath.FromSlash(cleaned)); err == nil {
-		if r = filepath.ToSlash(r); strings.HasPrefix(r, "/") {
-			return path.Clean(r)
-		}
+	r, err := resolveExisting(filepath.FromSlash(cleaned))
+	if errors.Is(err, fs.ErrNotExist) {
+		return cleaned, nil
 	}
-	return cleaned
+	if err != nil {
+		return "", err
+	}
+	if r = filepath.ToSlash(r); strings.HasPrefix(r, "/") {
+		return path.Clean(r), nil
+	}
+	return cleaned, nil
 }
 
-// resolveDriveSource resolves the normalized drive path of src best-effort
-// on a Windows daemon. A path that resolves to something other than a drive
-// path (a UNC or volume-GUID target) yields a violation; an unresolvable
-// one falls back to the lexical form.
+// resolveDriveSource resolves the normalized drive path of src on a Windows
+// daemon. A path that resolves to something other than a drive path (a UNC
+// or volume-GUID target), or fails to resolve for any reason but having no
+// existing ancestor, yields a violation.
 func resolveDriveSource(src, drive string) (string, string) {
 	if hostOS != "windows" {
 		return drive, ""
 	}
 	r, err := resolveExisting(filepath.FromSlash(drive))
-	if err != nil {
+	if errors.Is(err, fs.ErrNotExist) {
 		return drive, ""
+	}
+	if err != nil {
+		return "", fmt.Sprintf("docker.volumes source %q could not be resolved: %v", src, err)
 	}
 	if !isDrivePath(r) {
 		return "", fmt.Sprintf("docker.volumes source %q resolves to %q, outside a Windows drive path", src, r)

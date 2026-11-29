@@ -740,19 +740,29 @@ denies everything dangerous, so the floor is fail-closed even if unconfigured.
   `apparmor=unconfined`, `label=disable`, `systempaths=unconfined`, `unmask=…`
 - bind-mount sources at `/` or under `/proc`, `/sys`, `/etc`, `/dev`, `/boot`,
   `/root`, `/run`, `/var/run`, `/private/etc`, `/private/var/run`,
-  `/var/lib/docker`, `/var/lib/containers`; the docker/podman control sockets
-  (by subtree **and** basename); and all relative sources. The denylist is
-  checked against both the `..`-cleaned source and its symlink-resolved form,
-  so resolution cannot move a path out of it (macOS `/etc` → `/private/etc`).
-  Named/anonymous volumes remain allowed.
+  `/var/lib/docker`, `/var/lib/containers`, and any parent of those other than
+  `/` itself (`/var`, `/var/lib`, `/private`); the docker/podman control
+  sockets and the `docker_engine` pipe (by subtree **and** case-insensitive
+  basename); any source with a `pipe` path segment; and all relative sources.
+  The denylist is checked against both the `..`-cleaned source and its
+  symlink-resolved form, so resolution cannot move a path out of it (macOS
+  `/etc` → `/private/etc`). On a macOS daemon it is matched case-insensitively,
+  as APFS is, so `/private/ETC` is denied too. A source whose resolution fails
+  for any reason other than not existing yet is denied. Named/anonymous
+  volumes remain allowed.
 - Windows drive-letter bind-mount sources (`C:\Users\x:/data`,
-  `C:/Users/x:/data`). A `C:\` prefix is always a drive path; a `C:/` prefix is
-  one only when another `:` follows it, so `x:/data` is the named volume `x`
-  mounted at `/data`, while `C:/Users/x:/data` is a host path, never a named
-  volume `C`.
+  `C:/Users/x:/data`). A `C:\` prefix is always a drive path. A `C:/` prefix is
+  one only when another `:` follows it, and, off Windows, that third field is
+  not just mount options (`ro`, `rw`, `z`, `Z`, `nocopy`, …). So the policy
+  treats `x:/data` and, on a Linux/macOS daemon, `x:/data:ro` as the named
+  volume `x` (an engine may still reject a one-letter volume name), while
+  `C:/Users/x:/data` is a host path, never a named volume `C`. On a Windows
+  daemon `c:/data:ro` is the drive path `c:/data`.
 - On a Windows daemon, the engines' POSIX spellings of a host drive — `/c/…`
   (and `//c/…`), `/mnt/c/…`, `/mnt/host/c/…`, `/host_mnt/c/…` — which are
   treated as the drive path `C:\…` and denied the same way.
+- On a Windows daemon, every other source starting with `//` or `\\` (UNC
+  shares, `//./pipe/docker_engine`), even under an allowed root.
 
 POSIX sources (`/…`) are cleaned and compared with POSIX semantics in the
 container engine's namespace on every daemon OS — on a Windows daemon,
@@ -783,9 +793,10 @@ compare case-insensitively after `\` → `/` and `..` cleaning, so under root
 `C:\srv` the source `c:/SRV/data` is admitted and `C:\srv\..\Windows` is not.
 A drive-letter root is the only way to admit a drive-letter source; on a
 Windows daemon a POSIX drive-alias root (`/c/srv`, `/mnt/c/srv`) counts as the
-drive root `C:\srv`. On Linux/macOS a POSIX root is also matched in its
-symlink-resolved form, so root `/tmp` admits sources that resolve under
-`/private/tmp`.
+drive root `C:\srv`. A root is also matched in its symlink-resolved form —
+POSIX roots on Linux/macOS, drive roots on Windows — so root `/tmp` admits
+sources that resolve under `/private/tmp`, and a junction root `C:\data` →
+`D:\data` admits sources under it.
 
 Podman additionally validates task-controlled argv values (image refs / flag
 values starting with `-`, control characters, env-key smuggling) before

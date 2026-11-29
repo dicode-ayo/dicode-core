@@ -615,3 +615,152 @@ func TestValidate_LetterNamedVolume(t *testing.T) {
 		})
 	}
 }
+
+// TestValidate_WindowsHostUNCAndPipeSources pins that UNC and named-pipe
+// sources are denied on a Windows daemon, even under root "/".
+func TestValidate_WindowsHostUNCAndPipeSources(t *testing.T) {
+	withHostOS(t, "windows")
+	for _, v := range []string{
+		"//./pipe/docker_engine:/p",
+		"//server/share:/s",
+		`\\server\share:/s`,
+		`\\.\pipe\docker_engine:/p`,
+		"//mnt/c/x:/x",
+	} {
+		for _, p := range []Policy{{}, {AllowedVolumeRoots: []string{"/"}}} {
+			err := Validate(&task.DockerConfig{Volumes: []string{v}}, p)
+			if err == nil || !strings.Contains(err.Error(), "UNC or named-pipe") {
+				t.Errorf("%q under %v: expected UNC denial, got %v", v, p.AllowedVolumeRoots, err)
+			}
+		}
+	}
+	if err := Validate(&task.DockerConfig{Volumes: []string{"//c/srv/x:/x"}}, Policy{AllowedVolumeRoots: []string{`C:\srv`}}); err != nil {
+		t.Errorf("//c drive alias inside its root rejected: %v", err)
+	}
+}
+
+func TestValidate_PipeAndEngineSocketNames(t *testing.T) {
+	for _, goos := range []string{"linux", "darwin", "windows"} {
+		t.Run(goos, func(t *testing.T) {
+			withHostOS(t, goos)
+			for _, v := range []string{"/srv/docker_engine:/x", "/srv/pipe/x:/x", "/srv/x/pipe:/x", "/srv/Docker.Sock:/s"} {
+				if err := Validate(&task.DockerConfig{Volumes: []string{v}}, Policy{}); err == nil {
+					t.Errorf("%q must be denied", v)
+				}
+			}
+			if err := Validate(&task.DockerConfig{Volumes: []string{"/srv/pipeline:/x"}}, Policy{}); err != nil {
+				t.Errorf("/srv/pipeline is not a pipe segment: %v", err)
+			}
+		})
+	}
+}
+
+// TestValidate_DarwinCaseInsensitiveDenylist pins that the denylist ignores
+// case on a macOS daemon.
+func TestValidate_DarwinCaseInsensitiveDenylist(t *testing.T) {
+	withHostOS(t, "darwin")
+	for _, v := range []string{"/private/ETC:/x", "/ETC/hosts:/x", "/Var/Run:/x", "/PROC:/p"} {
+		err := Validate(&task.DockerConfig{Volumes: []string{v}}, Policy{})
+		if err == nil || !strings.Contains(err.Error(), "sensitive host path") {
+			t.Errorf("%q: expected sensitive-path denial, got %v", v, err)
+		}
+	}
+}
+
+// TestValidate_DriveRootJunction pins that a drive root is also matched in
+// its resolved form on a Windows daemon.
+func TestValidate_DriveRootJunction(t *testing.T) {
+	withHostOS(t, "windows")
+	withResolver(t, prefixResolver(map[string]string{"c:/data": "d:/data"}))
+	policy := Policy{AllowedVolumeRoots: []string{`C:\data`}}
+	if err := Validate(&task.DockerConfig{Volumes: []string{`C:\data\x:/x`, "/c/data/y:/y"}}, policy); err != nil {
+		t.Errorf("source under a junctioned drive root rejected: %v", err)
+	}
+	if err := Validate(&task.DockerConfig{Volumes: []string{`C:\other:/x`}}, policy); err == nil {
+		t.Errorf("source outside the junctioned root admitted")
+	}
+}
+
+// TestValidate_UnresolvableSourceDenied pins that resolution failures other
+// than not-exist deny the source.
+func TestValidate_UnresolvableSourceDenied(t *testing.T) {
+	cases := []struct {
+		goos, vol, root string
+	}{
+		{"linux", "/srv/x:/x", ""},
+		{"linux", "/srv/x:/x", "/srv"},
+		{"darwin", "/srv/x:/x", ""},
+		{"windows", `C:\srv\x:/x`, `C:\srv`},
+	}
+	for _, c := range cases {
+		t.Run(c.goos+" "+c.vol+" "+c.root, func(t *testing.T) {
+			withHostOS(t, c.goos)
+			var p Policy
+			if c.root != "" {
+				p.AllowedVolumeRoots = []string{c.root}
+			}
+			withResolver(t, func(string) (string, error) { return "", fs.ErrPermission })
+			err := Validate(&task.DockerConfig{Volumes: []string{c.vol}}, p)
+			if err == nil || !strings.Contains(err.Error(), "could not be resolved") {
+				t.Errorf("expected resolution denial, got %v", err)
+			}
+			withResolver(t, func(string) (string, error) { return "", fs.ErrNotExist })
+			if err := Validate(&task.DockerConfig{Volumes: []string{c.vol}}, p); err != nil {
+				t.Errorf("not-exist must fall back to the lexical path: %v", err)
+			}
+		})
+	}
+}
+
+// TestValidate_MissingTailUnderRealRoot pins that a not-yet-existing path
+// below an existing allowed root is admitted by the real resolver.
+func TestValidate_MissingTailUnderRealRoot(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "missing", "deeper")
+	if err := Validate(&task.DockerConfig{Volumes: []string{src + ":/x"}}, Policy{AllowedVolumeRoots: []string{root}}); err != nil {
+		t.Errorf("missing tail under real root rejected: %v", err)
+	}
+}
+
+// TestValidate_AncestorOfSensitiveDenied pins that a parent of a denylisted
+// path is denied, while "/" stays the only rule for the root itself.
+func TestValidate_AncestorOfSensitiveDenied(t *testing.T) {
+	for _, goos := range []string{"linux", "darwin"} {
+		t.Run(goos, func(t *testing.T) {
+			withHostOS(t, goos)
+			for _, v := range []string{"/var:/x", "/var/lib:/x", "/private:/x", "/private/var:/x"} {
+				err := Validate(&task.DockerConfig{Volumes: []string{v}}, Policy{})
+				if err == nil || !strings.Contains(err.Error(), "contains sensitive host path") {
+					t.Errorf("%q: expected ancestor denial, got %v", v, err)
+				}
+			}
+			for _, v := range []string{"/srv/app:/a", "/home/u/data:/d", "/var/tmp/x:/x", "/opt:/o", "/var/lib/app:/a"} {
+				if err := Validate(&task.DockerConfig{Volumes: []string{v}}, Policy{}); err != nil {
+					t.Errorf("%q rejected: %v", v, err)
+				}
+			}
+		})
+	}
+}
+
+// TestValidate_LetterNamedVolumeWithOpts pins that "c:/data:ro" is a named
+// volume with options off Windows, and a drive path on a Windows daemon.
+func TestValidate_LetterNamedVolumeWithOpts(t *testing.T) {
+	for _, goos := range []string{"linux", "darwin"} {
+		t.Run(goos, func(t *testing.T) {
+			withHostOS(t, goos)
+			if err := Validate(&task.DockerConfig{Volumes: []string{"c:/data:ro", "x:/data:rw,Z", "y:/d:nocopy,rprivate"}}, Policy{}); err != nil {
+				t.Errorf("one-letter named volume with options rejected: %v", err)
+			}
+			for _, v := range []string{"C:/Users/x:/data:ro", "C:/Users/x:/data", "c:/data:bogus", "c:/data:"} {
+				if err := Validate(&task.DockerConfig{Volumes: []string{v}}, Policy{}); err == nil {
+					t.Errorf("%q must be read as a drive path", v)
+				}
+			}
+		})
+	}
+	withHostOS(t, "windows")
+	if err := Validate(&task.DockerConfig{Volumes: []string{"c:/data:ro"}}, Policy{}); err == nil {
+		t.Errorf("c:/data:ro must be a drive path on a Windows daemon")
+	}
+}
