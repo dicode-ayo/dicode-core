@@ -1007,3 +1007,42 @@ func TestValidate_WindowsHostBackslashInPOSIXSource(t *testing.T) {
 		}
 	}
 }
+
+func TestValidate_FedoraAtomicHomeEngineDirs(t *testing.T) {
+	withHostOS(t, "linux")
+	for _, v := range []string{"/var/home/u/.local/share/docker:/d", "/var/home/u/.docker:/d", "/var/home/u/.local:/l"} {
+		if err := Validate(&task.DockerConfig{Volumes: []string{v}}, Policy{}); err == nil {
+			t.Errorf("%q must be denied", v)
+		}
+	}
+	if err := Validate(&task.DockerConfig{Volumes: []string{"/var/home/u/code:/c"}}, Policy{}); err != nil {
+		t.Errorf("ordinary /var/home path rejected: %v", err)
+	}
+}
+
+func TestValidate_WhitespaceAroundSourceDenied(t *testing.T) {
+	for _, v := range []string{"/srv/evil :/x", " /srv/x:/x", "/srv/x\t:/x", "\t/srv/x:/x"} {
+		if err := Validate(&task.DockerConfig{Volumes: []string{v}}, Policy{}); err == nil {
+			t.Errorf("%q: whitespace around the source must be denied", v)
+		}
+	}
+	if err := Validate(&task.DockerConfig{Volumes: []string{"/srv/my dir:/x"}}, Policy{}); err != nil {
+		t.Errorf("inner space rejected: %v", err)
+	}
+}
+
+func TestValidate_OtherRuntimeSockets(t *testing.T) {
+	for _, v := range []string{"/srv/containerd/containerd.sock:/s", "/srv/crio.sock:/s", "/srv/buildkitd.sock:/s"} {
+		if err := Validate(&task.DockerConfig{Volumes: []string{v}}, Policy{}); err == nil {
+			t.Errorf("%q must be denied", v)
+		}
+	}
+}
+
+// TestValidate_LetterThenDriveDestIsDriveRelative pins that "v:C:\data" is
+// denied: podman on Windows reads "v:C" as a drive-relative source.
+func TestValidate_LetterThenDriveDestIsDriveRelative(t *testing.T) {
+	if err := Validate(&task.DockerConfig{Volumes: []string{`v:C:\data`}}, Policy{}); err == nil || !strings.Contains(err.Error(), "drive-relative") {
+		t.Errorf("expected drive-relative denial, got %v", err)
+	}
+}

@@ -1,6 +1,9 @@
-// Package pathguard is the single audited implementation of path-containment
+// Package pathguard is the audited implementation of host-path containment
 // checks used across dicode's security guards (webhook asset serving, task
-// deletion, taskset resolution, container bind-mount policy, binary cache).
+// deletion, taskset resolution, binary cache). The container bind-mount
+// policy (pkg/runtime/containersec) compares engine-namespace paths, which
+// are not host paths on every OS, with its own POSIX containment check and
+// uses this package only for host symlink resolution.
 //
 // Two levels of strictness are provided:
 //

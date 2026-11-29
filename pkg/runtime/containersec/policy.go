@@ -207,6 +207,10 @@ func checkVolume(spec string, p Policy) string {
 		return fmt.Sprintf("docker.volumes source in %q is a drive-relative Windows path; bind-mount sources must be absolute", spec)
 	}
 	src, hasDest := splitVolumeSpec(spec)
+	if src != strings.TrimSpace(src) {
+		// Engines don't trim, so the policy would judge a different path.
+		return fmt.Sprintf("docker.volumes source %q has leading or trailing whitespace", src)
+	}
 	if src == "" {
 		return ""
 	}
@@ -324,9 +328,9 @@ var engineHomeDirs = []string{
 	".lima",
 }
 
-// homeRe splits a path under /home/<user> or /Users/<user> into the home
-// directory and the rest.
-var homeRe = regexp.MustCompile(`^(/(?:home|users)/[^/]+)(/.*)?$`)
+// homeRe splits a path under /home/<user>, /Users/<user> or
+// /var/home/<user> (Fedora Atomic) into the home directory and the rest.
+var homeRe = regexp.MustCompile(`^(/(?:home|users|var/home)/[^/]+)(/.*)?$`)
 
 // inEngineStateDir reports whether the lower-cased path p is, or is a strict
 // parent below the home directory of, a per-user engine directory. The home
@@ -354,7 +358,15 @@ func isEngineSocketName(base string) bool {
 	if b == "docker_engine" {
 		return true
 	}
-	return strings.HasSuffix(b, ".sock") && (strings.Contains(b, "docker") || strings.Contains(b, "podman"))
+	if !strings.HasSuffix(b, ".sock") {
+		return false
+	}
+	for _, n := range []string{"docker", "podman", "containerd", "crio", "buildkit"} {
+		if strings.Contains(b, n) {
+			return true
+		}
+	}
+	return false
 }
 
 // checkDriveVolume validates a bind-mount source naming a Windows drive path
@@ -404,13 +416,13 @@ func driveRoot(root string) (string, bool) {
 // "C:/x" only when another ":" follows. "x:/data" is read as the named volume
 // x, and so is "x:/data:ro" off Windows when only mount options follow.
 func splitVolumeSpec(spec string) (src string, hasDest bool) {
-	s := strings.TrimLeft(spec, " \t")
+	s := spec
 	drive := ""
 	if driveRe.MatchString(s) && (s[2] == '\\' || (strings.Contains(s[3:], ":") && !isNamedWithOpts(s))) {
 		drive, s = s[:2], s[2:]
 	}
 	src, _, hasDest = strings.Cut(s, ":")
-	return strings.TrimSpace(drive + src), hasDest
+	return drive + src, hasDest
 }
 
 // isNamedWithOpts reports whether "x:/dest:opts" is, on a non-Windows

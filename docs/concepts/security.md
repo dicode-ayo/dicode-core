@@ -744,15 +744,17 @@ denies everything dangerous, so the floor is fail-closed even if unconfigured.
   `/var/lib/docker`, `/var/lib/containers`, and any parent of those other than
   `/` itself (`/var`, `/var/lib`, `/private`); the docker/podman control
   sockets (by subtree **and** case-insensitive basename: `docker_engine`, or
-  any `*.sock` name containing `docker` or `podman`, such as Docker Desktop's
-  `docker.raw.sock`) and the per-user engine directories under `/home/<user>` or
-  `/Users/<user>` (`.docker`, `Library/Containers/com.docker.docker`,
+  any `*.sock` name containing `docker`, `podman`, `containerd`, `crio` or
+  `buildkit`, such as Docker Desktop's
+  `docker.raw.sock`) and the per-user engine directories under `/home/<user>`,
+  `/Users/<user>` or `/var/home/<user>` (`.docker`, `Library/Containers/com.docker.docker`,
   `.local/share/containers`, `.local/share/docker`, `.config/containers`,
   `.colima`, `.rd`, `.lima`) and their parents below the home directory (a
   whole home-directory mount is not caught; use `allowed_volume_roots`); on a Windows daemon, any source with a `pipe` path
   segment; any source that passes through a symlink (or, on Windows, a
   junction) whose target does not exist, since the engine would create it;
-  and all relative sources.
+  sources with leading or trailing whitespace (engines don't trim it); and all
+  relative sources.
   The denylist is checked against both the `..`-cleaned source and its
   symlink-resolved form, so resolution cannot move a path out of it (macOS
   `/etc` → `/private/etc`). On a macOS daemon it is matched case-insensitively,
