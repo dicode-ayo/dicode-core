@@ -256,7 +256,7 @@ func checkVolume(spec string, p Policy) string {
 
 	if len(p.AllowedVolumeRoots) > 0 {
 		// Roots compare case-sensitively on every OS.
-		denied, caseRoot := "", ""
+		denied, caseHint := "", ""
 		for _, root := range p.AllowedVolumeRoots {
 			if !strings.HasPrefix(root, "/") {
 				continue
@@ -275,16 +275,20 @@ func checkVolume(spec string, p Policy) string {
 				}
 				return ""
 			}
-			if hostOS == "darwin" && caseRoot == "" && (withinFold(root, resolved) || (err == nil && r != "/" && withinFold(r, resolved))) {
-				caseRoot = root
+			if hostOS == "darwin" && caseHint == "" {
+				if withinFold(root, resolved) {
+					caseHint = fmt.Sprintf("root %q", root)
+				} else if err == nil && r != "/" && withinFold(r, resolved) {
+					caseHint = fmt.Sprintf("%q (the resolved form of root %q)", r, root)
+				}
 			}
 		}
 		msg := denied
 		if msg == "" {
 			msg = fmt.Sprintf("docker.volumes source %q (resolved %q) is outside the configured container_security.allowed_volume_roots", src, resolved)
 		}
-		if caseRoot != "" {
-			msg += fmt.Sprintf("; roots compare case-sensitively and the resolved source %q differs only in case from root %q", resolved, caseRoot)
+		if caseHint != "" {
+			msg += fmt.Sprintf("; roots compare case-sensitively and the resolved source %q differs only in case from %s", resolved, caseHint)
 		}
 		return msg
 	}

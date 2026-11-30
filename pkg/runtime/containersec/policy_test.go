@@ -645,6 +645,21 @@ func TestValidate_DarwinRootCaseHintOnDenylistDenial(t *testing.T) {
 	}
 }
 
+// TestValidate_DarwinRootCaseHintNamesResolvedRoot pins that a root folding
+// onto the source only through its symlink target is hinted by that target.
+func TestValidate_DarwinRootCaseHintNamesResolvedRoot(t *testing.T) {
+	withHostOS(t, "darwin")
+	withResolver(t, prefixResolver(map[string]string{"/srv/link": "/Data/Share"}))
+	policy := Policy{AllowedVolumeRoots: []string{"/srv/link"}}
+	err := Validate(&task.DockerConfig{Volumes: []string{"/data/share/x:/x"}}, policy)
+	if err == nil {
+		t.Fatal("case-mismatched source admitted")
+	}
+	if want := `differs only in case from "/Data/Share" (the resolved form of root "/srv/link")`; !strings.Contains(err.Error(), want) {
+		t.Errorf("expected case hint %q, got %v", want, err)
+	}
+}
+
 // TestValidate_LetterNamedVolume pins that "x:/data" is the named volume x,
 // while a backslash drive prefix is always a host path.
 func TestValidate_LetterNamedVolume(t *testing.T) {

@@ -68,7 +68,10 @@ test.describe('Container security: bind-mount sources', () => {
 });
 
 test.describe('Container security: allowed_volume_roots', () => {
-  test.skip(process.platform !== 'linux', 'the fixtures bind-mount /etc/hostname, which only Linux hosts have');
+  test.skip(
+    process.platform !== 'linux' || !fs.existsSync('/etc/hostname') || fs.lstatSync('/etc/hostname').isSymbolicLink(),
+    'the fixtures bind-mount /etc/hostname, which must be a regular file on a Linux host',
+  );
 
   let linkDir = '';
   let daemon: IsolatedDaemon;
