@@ -257,7 +257,7 @@ func checkVolume(spec string, p Policy) string {
 	if len(p.AllowedVolumeRoots) > 0 {
 		// Roots compare case-sensitively on every OS: folding would widen a
 		// root on a case-sensitive APFS volume.
-		denied := ""
+		denied, caseRoot := "", ""
 		for _, root := range p.AllowedVolumeRoots {
 			if !strings.HasPrefix(root, "/") {
 				continue
@@ -266,20 +266,28 @@ func checkVolume(spec string, p Policy) string {
 			if within(root, resolved) {
 				return ""
 			}
+			r, err := resolvePOSIXSource(root)
 			// A root matched only through its symlink target must not widen
 			// to a filesystem root or past the denylist.
-			if r, err := resolvePOSIXSource(root); err == nil && r != "/" && within(r, resolved) {
+			if err == nil && r != "/" && within(r, resolved) {
 				if msg := checkSensitivePOSIX(src, resolved); msg != "" {
 					denied = msg
 					continue
 				}
 				return ""
 			}
+			if hostOS == "darwin" && caseRoot == "" && (withinFold(root, resolved) || (err == nil && r != "/" && withinFold(r, resolved))) {
+				caseRoot = root
+			}
 		}
 		if denied != "" {
 			return denied
 		}
-		return fmt.Sprintf("docker.volumes source %q (resolved %q) is outside the configured container_security.allowed_volume_roots", src, resolved)
+		msg := fmt.Sprintf("docker.volumes source %q (resolved %q) is outside the configured container_security.allowed_volume_roots", src, resolved)
+		if caseRoot != "" {
+			msg += fmt.Sprintf("; roots compare case-sensitively, so write the source with the same case as root %q", caseRoot)
+		}
+		return msg
 	}
 
 	// Both forms are checked: resolution can move a sensitive path out of
@@ -633,4 +641,8 @@ func resolveDriveSource(src, drive string) (string, string) {
 // must be cleaned, slash-separated paths.
 func within(root, p string) bool {
 	return p == root || strings.HasPrefix(p, strings.TrimSuffix(root, "/")+"/")
+}
+
+func withinFold(root, p string) bool {
+	return within(strings.ToLower(root), strings.ToLower(p))
 }

@@ -10,7 +10,8 @@
  * The allowed_volume_roots cases run on their own daemon, whose roots list a
  * symlink to /etc before /etc/hostname: a source is admitted when any root
  * admits it, so a root matching only through its symlink target must not
- * shadow a later root.
+ * shadow a later root. That source is fired through its webhook, whose
+ * response carries the engine-stage error the run log does not.
  */
 
 import { test, expect, request as pwRequest, type APIRequestContext } from '@playwright/test';
@@ -67,6 +68,8 @@ test.describe('Container security: bind-mount sources', () => {
 });
 
 test.describe('Container security: allowed_volume_roots', () => {
+  test.skip(process.platform !== 'linux', 'the fixtures bind-mount /etc/hostname, which only Linux hosts have');
+
   let linkDir = '';
   let daemon: IsolatedDaemon;
   let api: APIRequestContext;
@@ -88,10 +91,26 @@ test.describe('Container security: allowed_volume_roots', () => {
     if (linkDir) fs.rmSync(linkDir, { recursive: true, force: true });
   });
 
+  test('the default policy denies the /etc/hostname source', async ({ request }) => {
+    const run = await fireAndWait(request, 'e2e-tests/volume-etc-hostname');
+    expect(runStatus(run)).toBe('failure');
+    const log = await runLog(request, runID(run));
+    expect(log).toContain('docker.volumes source "/etc/hostname" resolves to sensitive host path "/etc/hostname"');
+  });
+
   test('a later root admits a source an earlier symlinked root denies', async () => {
-    const run = await fireAndWait(api, 'e2e-tests/volume-etc-hostname');
-    const log = await runLog(api, runID(run));
-    expect(log).not.toContain('container security policy');
+    const res = await api.post('/hooks/e2e-volume-etc-hostname', {
+      headers: { 'Content-Type': 'application/json' },
+      data: {},
+    });
+    const body = (await res.json()) as { status: string; error?: string };
+    // Past the policy the run reaches the engine: it succeeds where docker
+    // has alpine:3.20, and otherwise fails creating the container (no
+    // engine, or pull_policy: never without the image).
+    if (body.status !== 'success') {
+      expect(body.error ?? '').toMatch(/^create container: /);
+    }
+    expect(body.error ?? '').not.toContain('container security policy');
   });
 
   test('a sensitive source admitted by no root keeps the denylist message', async () => {

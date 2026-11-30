@@ -606,6 +606,27 @@ func TestValidate_AllowedRootUnderSymlink(t *testing.T) {
 	}
 }
 
+// TestValidate_DarwinRootCaseHint pins that a darwin denial names the root a
+// source matches only case-insensitively, without admitting it.
+func TestValidate_DarwinRootCaseHint(t *testing.T) {
+	withHostOS(t, "darwin")
+	policy := Policy{AllowedVolumeRoots: []string{"/Volumes/Work/data"}}
+	err := Validate(&task.DockerConfig{Volumes: []string{"/volumes/work/data/x:/d"}}, policy)
+	if err == nil {
+		t.Fatal("case-mismatched source admitted")
+	}
+	if want := `same case as root "/Volumes/Work/data"`; !strings.Contains(err.Error(), want) {
+		t.Errorf("expected case hint %q, got %v", want, err)
+	}
+	err = Validate(&task.DockerConfig{Volumes: []string{"/srv/other:/d"}}, policy)
+	if err == nil {
+		t.Fatal("unrelated source admitted")
+	}
+	if strings.Contains(err.Error(), "case-sensitively") {
+		t.Errorf("unrelated source got a case hint: %v", err)
+	}
+}
+
 // TestValidate_LetterNamedVolume pins that "x:/data" is the named volume x,
 // while a backslash drive prefix is always a host path.
 func TestValidate_LetterNamedVolume(t *testing.T) {
