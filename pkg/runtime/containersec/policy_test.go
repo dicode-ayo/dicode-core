@@ -615,7 +615,7 @@ func TestValidate_DarwinRootCaseHint(t *testing.T) {
 	if err == nil {
 		t.Fatal("case-mismatched source admitted")
 	}
-	if want := `same case as root "/Volumes/Work/data"`; !strings.Contains(err.Error(), want) {
+	if want := `resolved source "/volumes/work/data/x" differs only in case from root "/Volumes/Work/data"`; !strings.Contains(err.Error(), want) {
 		t.Errorf("expected case hint %q, got %v", want, err)
 	}
 	err = Validate(&task.DockerConfig{Volumes: []string{"/srv/other:/d"}}, policy)
@@ -624,6 +624,24 @@ func TestValidate_DarwinRootCaseHint(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "case-sensitively") {
 		t.Errorf("unrelated source got a case hint: %v", err)
+	}
+}
+
+// TestValidate_DarwinRootCaseHintOnDenylistDenial pins that the case hint
+// survives when another root's symlink target reaches a sensitive path.
+func TestValidate_DarwinRootCaseHintOnDenylistDenial(t *testing.T) {
+	withHostOS(t, "darwin")
+	withResolver(t, prefixResolver(map[string]string{"/srv/link": "/etc"}))
+	policy := Policy{AllowedVolumeRoots: []string{"/srv/link", "/ETC"}}
+	err := Validate(&task.DockerConfig{Volumes: []string{"/etc/hosts:/x"}}, policy)
+	if err == nil {
+		t.Fatal("sensitive source admitted")
+	}
+	if !strings.Contains(err.Error(), "sensitive host path") {
+		t.Errorf("expected sensitive-path denial, got %v", err)
+	}
+	if want := `differs only in case from root "/ETC"`; !strings.Contains(err.Error(), want) {
+		t.Errorf("expected case hint %q, got %v", want, err)
 	}
 }
 

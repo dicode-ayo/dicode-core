@@ -255,8 +255,7 @@ func checkVolume(spec string, p Policy) string {
 	}
 
 	if len(p.AllowedVolumeRoots) > 0 {
-		// Roots compare case-sensitively on every OS: folding would widen a
-		// root on a case-sensitive APFS volume.
+		// Roots compare case-sensitively on every OS.
 		denied, caseRoot := "", ""
 		for _, root := range p.AllowedVolumeRoots {
 			if !strings.HasPrefix(root, "/") {
@@ -280,12 +279,12 @@ func checkVolume(spec string, p Policy) string {
 				caseRoot = root
 			}
 		}
-		if denied != "" {
-			return denied
+		msg := denied
+		if msg == "" {
+			msg = fmt.Sprintf("docker.volumes source %q (resolved %q) is outside the configured container_security.allowed_volume_roots", src, resolved)
 		}
-		msg := fmt.Sprintf("docker.volumes source %q (resolved %q) is outside the configured container_security.allowed_volume_roots", src, resolved)
 		if caseRoot != "" {
-			msg += fmt.Sprintf("; roots compare case-sensitively, so write the source with the same case as root %q", caseRoot)
+			msg += fmt.Sprintf("; roots compare case-sensitively and the resolved source %q differs only in case from root %q", resolved, caseRoot)
 		}
 		return msg
 	}
