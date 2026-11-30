@@ -315,7 +315,8 @@ func checkSensitivePOSIX(src, cand string) string {
 }
 
 // sensitivePOSIX is checkSensitivePOSIX with the allowed_volume_roots hint
-// returned separately; hint is "" when the denial can't be allowlisted.
+// returned separately; hint is "" for the engine socket, state-dir and
+// named-pipe denials, which carry no allowlist suggestion.
 func sensitivePOSIX(src, cand string) (msg, hint string) {
 	key := cand
 	if hostOS == "darwin" {

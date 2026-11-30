@@ -109,10 +109,13 @@ test.describe('Container security: allowed_volume_roots', () => {
     });
     const body = (await res.json()) as { status: string; error?: string };
     // Past the policy the run reaches the engine: it succeeds where docker
-    // has alpine:3.20, and otherwise fails creating the container (no
-    // engine, or pull_policy: never without the image).
+    // has alpine:3.20, and otherwise fails at an engine stage of the docker
+    // runtime (no engine, pull_policy: never without the image, a failed
+    // start, or the 10s timeout stopping the container).
     if (body.status !== 'success') {
-      expect(body.error ?? '').toMatch(/^create container: /);
+      expect(body.error ?? '').toMatch(
+        /^(pull image |create container: |start container: |attach logs: |container wait: |container exited with code )/,
+      );
     }
     expect(body.error ?? '').not.toContain('container security policy');
   });
