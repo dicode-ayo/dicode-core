@@ -101,11 +101,17 @@ spec:
     python-with-test:
       ref:
         path: FIXTURES_TASKS_DIR/python-with-test/task.yaml
-    # Docker tasks whose bind mounts the container security policy must
-    # reject before reaching any engine — see container-security-volumes.spec.ts.
+    # Docker tasks whose bind mounts the container security policy judges
+    # before reaching any engine — see container-security-volumes.spec.ts.
     volume-drive-letter:
       ref:
         path: FIXTURES_TASKS_DIR/volume-drive-letter/task.yaml
     volume-posix-sensitive:
       ref:
         path: FIXTURES_TASKS_DIR/volume-posix-sensitive/task.yaml
+    volume-etc-hosts:
+      ref:
+        path: FIXTURES_TASKS_DIR/volume-etc-hosts/task.yaml
+    volume-etc-hostname:
+      ref:
+        path: FIXTURES_TASKS_DIR/volume-etc-hostname/task.yaml

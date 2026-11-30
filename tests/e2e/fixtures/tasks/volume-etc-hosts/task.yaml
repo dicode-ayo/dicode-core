@@ -1,0 +1,16 @@
+apiVersion: dicode/v1
+kind: Task
+name: Volume Etc Hosts
+description: >
+  Docker task bind-mounting /etc/hosts, a sensitive path that no allowed
+  root in container-security-volumes.spec.ts admits.
+runtime: docker
+trigger:
+  manual: true
+timeout: 10s
+docker:
+  image: alpine:3.20
+  command: ["true"]
+  pull_policy: never
+  volumes:
+    - /etc/hosts:/x:ro

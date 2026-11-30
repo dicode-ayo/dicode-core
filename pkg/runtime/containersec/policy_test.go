@@ -892,19 +892,60 @@ func TestValidate_EngineStateDirsDenied(t *testing.T) {
 	}
 }
 
-func TestValidate_DarwinDenylistAdditionsAndFoldedAllowlist(t *testing.T) {
+func TestValidate_DarwinDenylistAdditions(t *testing.T) {
 	withHostOS(t, "darwin")
 	for _, v := range []string{"/var/root:/r", "/private/var/root:/r", "/System/Volumes/Data/private/etc:/x", "/system/volumes/data:/x"} {
 		if err := Validate(&task.DockerConfig{Volumes: []string{v}}, Policy{}); err == nil {
 			t.Errorf("%q must be denied on macOS", v)
 		}
 	}
-	if err := Validate(&task.DockerConfig{Volumes: []string{"/users/me/data/x:/x"}}, Policy{AllowedVolumeRoots: []string{"/Users/Me/data"}}); err != nil {
-		t.Errorf("case-folded source under its root rejected on macOS: %v", err)
+}
+
+// TestValidate_AllowedRootsCaseSensitive pins that allowed_volume_roots
+// compare case-sensitively on every OS, while the denylist still folds case
+// on macOS.
+func TestValidate_AllowedRootsCaseSensitive(t *testing.T) {
+	for _, goos := range []string{"darwin", "linux"} {
+		t.Run(goos, func(t *testing.T) {
+			withHostOS(t, goos)
+			policy := Policy{AllowedVolumeRoots: []string{"/Volumes/Work/data"}}
+			if err := Validate(&task.DockerConfig{Volumes: []string{"/Volumes/Work/data/x:/x"}}, policy); err != nil {
+				t.Errorf("exact-case source under its root rejected: %v", err)
+			}
+			for _, v := range []string{"/Volumes/Work/DATA/x:/x", "/volumes/work/data/x:/x"} {
+				if err := Validate(&task.DockerConfig{Volumes: []string{v}}, policy); err == nil || !strings.Contains(err.Error(), "outside the configured") {
+					t.Errorf("%q: expected out-of-roots rejection, got %v", v, err)
+				}
+			}
+		})
 	}
+	withHostOS(t, "darwin")
+	for _, v := range []string{"/private/ETC:/x", "/ETC/hosts:/x"} {
+		if err := Validate(&task.DockerConfig{Volumes: []string{v}}, Policy{}); err == nil || !strings.Contains(err.Error(), "sensitive host path") {
+			t.Errorf("%q: expected case-folded denylist denial on macOS, got %v", v, err)
+		}
+	}
+}
+
+// TestValidate_AllowedRootsOrderIndependent pins that a source is admitted
+// when any root admits it, even if an earlier root matches only through its
+// symlink target and fails the denylist.
+func TestValidate_AllowedRootsOrderIndependent(t *testing.T) {
 	withHostOS(t, "linux")
-	if err := Validate(&task.DockerConfig{Volumes: []string{"/users/me/data/x:/x"}}, Policy{AllowedVolumeRoots: []string{"/Users/Me/data"}}); err == nil {
-		t.Errorf("case-folded match admitted on linux")
+	withResolver(t, prefixResolver(map[string]string{"/srv/link": "/etc"}))
+	vol := &task.DockerConfig{Volumes: []string{"/etc/hosts:/x"}}
+	for _, roots := range [][]string{{"/srv/link", "/etc"}, {"/etc", "/srv/link"}} {
+		if err := Validate(vol, Policy{AllowedVolumeRoots: roots}); err != nil {
+			t.Errorf("roots %v: source admitted by a root was rejected: %v", roots, err)
+		}
+	}
+	err := Validate(vol, Policy{AllowedVolumeRoots: []string{"/srv/link"}})
+	if err == nil || !strings.Contains(err.Error(), "sensitive host path") {
+		t.Errorf("sensitive target through a symlinked root alone: expected denylist denial, got %v", err)
+	}
+	err = Validate(vol, Policy{AllowedVolumeRoots: []string{"/srv/link", "/srv/other"}})
+	if err == nil || !strings.Contains(err.Error(), "sensitive host path") {
+		t.Errorf("no root admits: expected the remembered denylist denial, got %v", err)
 	}
 }
 

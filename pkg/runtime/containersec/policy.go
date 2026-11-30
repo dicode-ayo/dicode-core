@@ -255,22 +255,29 @@ func checkVolume(spec string, p Policy) string {
 	}
 
 	if len(p.AllowedVolumeRoots) > 0 {
+		// Roots compare case-sensitively on every OS: folding would widen a
+		// root on a case-sensitive APFS volume.
+		denied := ""
 		for _, root := range p.AllowedVolumeRoots {
 			if !strings.HasPrefix(root, "/") {
 				continue
 			}
 			root = path.Clean(root)
-			if withinFold(root, resolved) {
+			if within(root, resolved) {
 				return ""
 			}
 			// A root matched only through its symlink target must not widen
 			// to a filesystem root or past the denylist.
-			if r, err := resolvePOSIXSource(root); err == nil && r != "/" && withinFold(r, resolved) {
+			if r, err := resolvePOSIXSource(root); err == nil && r != "/" && within(r, resolved) {
 				if msg := checkSensitivePOSIX(src, resolved); msg != "" {
-					return msg
+					denied = msg
+					continue
 				}
 				return ""
 			}
+		}
+		if denied != "" {
+			return denied
 		}
 		return fmt.Sprintf("docker.volumes source %q (resolved %q) is outside the configured container_security.allowed_volume_roots", src, resolved)
 	}
@@ -620,15 +627,6 @@ func resolveDriveSource(src, drive string) (string, string) {
 		return "", fmt.Sprintf("docker.volumes source %q resolves to %q, outside a Windows drive path", src, r)
 	}
 	return normalizeDrivePath(r), ""
-}
-
-// withinFold is within, ignoring case on a macOS daemon (APFS is
-// case-insensitive).
-func withinFold(root, p string) bool {
-	if hostOS == "darwin" {
-		return within(strings.ToLower(root), strings.ToLower(p))
-	}
-	return within(root, p)
 }
 
 // within reports whether p equals root or lives inside root's subtree. Both
