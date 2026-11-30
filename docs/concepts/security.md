@@ -813,11 +813,18 @@ allowlist mode**: every bind-mount source must resolve inside one of the listed
 
 Roots may be POSIX paths (`/srv/data`) or Windows drive paths (`C:\srv`,
 `C:/srv`); both forms are accepted on every OS. UNC roots (`\\server\share`,
-`//server/share`) are rejected at load, since UNC sources are always denied. On a macOS daemon
-POSIX roots match case-insensitively. A root also matches in its
+`//server/share`) are rejected at load, since UNC sources are always denied. POSIX roots
+compare case-sensitively on every OS, so write each source with the same case
+as its root: under root `/Volumes/Work/data` the source `/Volumes/Work/DATA/x`
+is not admitted. That is correct on a case-sensitive APFS volume and fails
+closed on default case-insensitive APFS; the denylist still matches
+case-insensitively on macOS. A root also matches in its
 symlink-resolved form, but a root that resolves to a filesystem root (`/`,
 `C:\`) does not widen that way, and a source admitted only through a resolved
-POSIX root is still checked against the denylist. A POSIX root only admits POSIX
+POSIX root is still checked against the denylist. A source is admitted if any
+root admits it, whatever the order of the list: a source that one root matches
+only through its symlink target and that fails the denylist is still admitted
+by another root that covers it directly. A POSIX root only admits POSIX
 sources and a drive-letter root only admits drive-letter sources. Drive paths
 compare case-insensitively after `\` → `/` and `..` cleaning, so under root
 `C:\srv` the source `c:/SRV/data` is admitted and `C:\srv\..\Windows` is not.

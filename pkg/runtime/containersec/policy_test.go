@@ -606,6 +606,60 @@ func TestValidate_AllowedRootUnderSymlink(t *testing.T) {
 	}
 }
 
+// TestValidate_DarwinRootCaseHint pins that a darwin denial names the root a
+// source matches only case-insensitively, without admitting it.
+func TestValidate_DarwinRootCaseHint(t *testing.T) {
+	withHostOS(t, "darwin")
+	policy := Policy{AllowedVolumeRoots: []string{"/Volumes/Work/data"}}
+	err := Validate(&task.DockerConfig{Volumes: []string{"/volumes/work/data/x:/d"}}, policy)
+	if err == nil {
+		t.Fatal("case-mismatched source admitted")
+	}
+	if want := `resolved source "/volumes/work/data/x" is under root "/Volumes/Work/data" only when case is ignored`; !strings.Contains(err.Error(), want) {
+		t.Errorf("expected case hint %q, got %v", want, err)
+	}
+	err = Validate(&task.DockerConfig{Volumes: []string{"/srv/other:/d"}}, policy)
+	if err == nil {
+		t.Fatal("unrelated source admitted")
+	}
+	if strings.Contains(err.Error(), "case-sensitively") {
+		t.Errorf("unrelated source got a case hint: %v", err)
+	}
+}
+
+// TestValidate_DarwinRootCaseHintOnDenylistDenial pins that the case hint
+// survives when another root's symlink target reaches a sensitive path.
+func TestValidate_DarwinRootCaseHintOnDenylistDenial(t *testing.T) {
+	withHostOS(t, "darwin")
+	withResolver(t, prefixResolver(map[string]string{"/srv/link": "/etc"}))
+	policy := Policy{AllowedVolumeRoots: []string{"/srv/link", "/ETC"}}
+	err := Validate(&task.DockerConfig{Volumes: []string{"/etc/hosts:/x"}}, policy)
+	if err == nil {
+		t.Fatal("sensitive source admitted")
+	}
+	if !strings.Contains(err.Error(), "sensitive host path") {
+		t.Errorf("expected sensitive-path denial, got %v", err)
+	}
+	if want := `resolved source "/etc/hosts" is under root "/ETC" only when case is ignored`; !strings.Contains(err.Error(), want) {
+		t.Errorf("expected case hint %q, got %v", want, err)
+	}
+}
+
+// TestValidate_DarwinRootCaseHintNamesResolvedRoot pins that a root folding
+// onto the source only through its symlink target is hinted by that target.
+func TestValidate_DarwinRootCaseHintNamesResolvedRoot(t *testing.T) {
+	withHostOS(t, "darwin")
+	withResolver(t, prefixResolver(map[string]string{"/srv/link": "/Data/Share"}))
+	policy := Policy{AllowedVolumeRoots: []string{"/srv/link"}}
+	err := Validate(&task.DockerConfig{Volumes: []string{"/data/share/x:/x"}}, policy)
+	if err == nil {
+		t.Fatal("case-mismatched source admitted")
+	}
+	if want := `resolved source "/data/share/x" is under "/Data/Share" (the resolved form of root "/srv/link") only when case is ignored`; !strings.Contains(err.Error(), want) {
+		t.Errorf("expected case hint %q, got %v", want, err)
+	}
+}
+
 // TestValidate_LetterNamedVolume pins that "x:/data" is the named volume x,
 // while a backslash drive prefix is always a host path.
 func TestValidate_LetterNamedVolume(t *testing.T) {
@@ -892,19 +946,93 @@ func TestValidate_EngineStateDirsDenied(t *testing.T) {
 	}
 }
 
-func TestValidate_DarwinDenylistAdditionsAndFoldedAllowlist(t *testing.T) {
+func TestValidate_DarwinDenylistAdditions(t *testing.T) {
 	withHostOS(t, "darwin")
 	for _, v := range []string{"/var/root:/r", "/private/var/root:/r", "/System/Volumes/Data/private/etc:/x", "/system/volumes/data:/x"} {
 		if err := Validate(&task.DockerConfig{Volumes: []string{v}}, Policy{}); err == nil {
 			t.Errorf("%q must be denied on macOS", v)
 		}
 	}
-	if err := Validate(&task.DockerConfig{Volumes: []string{"/users/me/data/x:/x"}}, Policy{AllowedVolumeRoots: []string{"/Users/Me/data"}}); err != nil {
-		t.Errorf("case-folded source under its root rejected on macOS: %v", err)
+}
+
+// TestValidate_AllowedRootsCaseSensitive pins that allowed_volume_roots
+// compare case-sensitively on every OS, while the denylist still folds case
+// on macOS.
+func TestValidate_AllowedRootsCaseSensitive(t *testing.T) {
+	for _, goos := range []string{"darwin", "linux"} {
+		t.Run(goos, func(t *testing.T) {
+			withHostOS(t, goos)
+			policy := Policy{AllowedVolumeRoots: []string{"/Volumes/Work/data"}}
+			if err := Validate(&task.DockerConfig{Volumes: []string{"/Volumes/Work/data/x:/x"}}, policy); err != nil {
+				t.Errorf("exact-case source under its root rejected: %v", err)
+			}
+			for _, v := range []string{"/Volumes/Work/DATA/x:/x", "/volumes/work/data/x:/x"} {
+				if err := Validate(&task.DockerConfig{Volumes: []string{v}}, policy); err == nil || !strings.Contains(err.Error(), "outside the configured") {
+					t.Errorf("%q: expected out-of-roots rejection, got %v", v, err)
+				}
+			}
+		})
 	}
+	withHostOS(t, "darwin")
+	for _, v := range []string{"/private/ETC:/x", "/ETC/hosts:/x"} {
+		if err := Validate(&task.DockerConfig{Volumes: []string{v}}, Policy{}); err == nil || !strings.Contains(err.Error(), "sensitive host path") {
+			t.Errorf("%q: expected case-folded denylist denial on macOS, got %v", v, err)
+		}
+	}
+}
+
+// TestValidate_AllowedRootsOrderIndependent pins that a source is admitted
+// when any root admits it, even if an earlier root matches only through its
+// symlink target and fails the denylist.
+func TestValidate_AllowedRootsOrderIndependent(t *testing.T) {
 	withHostOS(t, "linux")
-	if err := Validate(&task.DockerConfig{Volumes: []string{"/users/me/data/x:/x"}}, Policy{AllowedVolumeRoots: []string{"/Users/Me/data"}}); err == nil {
-		t.Errorf("case-folded match admitted on linux")
+	withResolver(t, prefixResolver(map[string]string{"/srv/link": "/etc"}))
+	vol := &task.DockerConfig{Volumes: []string{"/etc/hosts:/x"}}
+	for _, roots := range [][]string{{"/srv/link", "/etc"}, {"/etc", "/srv/link"}} {
+		if err := Validate(vol, Policy{AllowedVolumeRoots: roots}); err != nil {
+			t.Errorf("roots %v: source admitted by a root was rejected: %v", roots, err)
+		}
+	}
+	err := Validate(vol, Policy{AllowedVolumeRoots: []string{"/srv/link"}})
+	if err == nil || !strings.Contains(err.Error(), "sensitive host path") {
+		t.Errorf("sensitive target through a symlinked root alone: expected denylist denial, got %v", err)
+	}
+	want := `docker.volumes source "/etc/hosts" resolves to sensitive host path "/etc/hosts"; it is under allowed root "/srv/link" only through that root's symlink target "/etc", so list the path itself (or a directory containing it) as a root to allow it`
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("symlinked-root denial: expected %q, got %v", want, err)
+	}
+	if err != nil && strings.Contains(err.Error(), "allow explicitly") {
+		t.Errorf("symlinked-root denial kept the allow-explicitly suffix: %v", err)
+	}
+	withResolver(t, prefixResolver(map[string]string{"/srv/a": "/etc", "/srv/b": "/etc"}))
+	err = Validate(vol, Policy{AllowedVolumeRoots: []string{"/srv/a", "/srv/b"}})
+	if err == nil || !strings.Contains(err.Error(), `under allowed root "/srv/a" only through`) || strings.Contains(err.Error(), `"/srv/b"`) {
+		t.Errorf("two symlinked roots: expected the first root's denial, got %v", err)
+	}
+	withResolver(t, prefixResolver(map[string]string{"/srv/link": "/etc"}))
+	err = Validate(vol, Policy{AllowedVolumeRoots: []string{"/srv/link", "/srv/other"}})
+	if err == nil || !strings.Contains(err.Error(), "sensitive host path") {
+		t.Errorf("no root admits: expected the remembered denylist denial, got %v", err)
+	}
+}
+
+// TestValidate_SymlinkedRootEngineSocketNoAllowHint pins that an engine
+// socket reached only through a symlinked root gets no allowlist suggestion.
+func TestValidate_SymlinkedRootEngineSocketNoAllowHint(t *testing.T) {
+	withHostOS(t, "linux")
+	withResolver(t, prefixResolver(map[string]string{"/srv/link": "/opt/engine"}))
+	vol := &task.DockerConfig{Volumes: []string{"/opt/engine/docker.sock:/s"}}
+	err := Validate(vol, Policy{AllowedVolumeRoots: []string{"/srv/link"}})
+	if err == nil || !strings.Contains(err.Error(), "control socket") {
+		t.Fatalf("expected control-socket denial, got %v", err)
+	}
+	if !strings.Contains(err.Error(), `under allowed root "/srv/link" only through that root's symlink target "/opt/engine"`) {
+		t.Errorf("expected the symlinked-root explanation, got %v", err)
+	}
+	for _, bad := range []string{"list the path itself", "to allow it", "allow explicitly", "allowed_volume_roots"} {
+		if strings.Contains(err.Error(), bad) {
+			t.Errorf("engine socket denial suggests allowlisting (%q): %v", bad, err)
+		}
 	}
 }
 

@@ -1,0 +1,17 @@
+apiVersion: dicode/v1
+kind: Task
+name: Volume Etc Hostname
+description: >
+  Docker task bind-mounting /etc/hostname, admitted by an allowed root
+  listed after a symlinked root in container-security-volumes.spec.ts. Fired
+  through its webhook so the response carries the engine-stage error.
+runtime: docker
+trigger:
+  webhook: /hooks/e2e-volume-etc-hostname
+timeout: 10s
+docker:
+  image: alpine:3.20
+  command: ["true"]
+  pull_policy: never
+  volumes:
+    - /etc/hostname:/x:ro

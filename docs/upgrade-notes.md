@@ -12,6 +12,10 @@ A replayed run (`POST /api/runs/{runID}/replay`, `dicode.runs.replay`, the Web U
 
 Params that the input redactor masked at rest (names such as `api_token` or `password`) are deliberately not restored; the redaction placeholder is never injected. Such a param falls back to its declared default, or fails preflight if it is `required`. A replay redirected at a different task via `task_name` gets no restored params.
 
+### macOS `allowed_volume_roots` match case-sensitively
+
+On a macOS daemon, `container_security.allowed_volume_roots` entries used to match volume sources case-insensitively. They now compare case-sensitively on every OS, so a root of `/Volumes/Work/data` no longer admits `/volumes/work/data/x`. Write each `docker.volumes` source with the same case as its root; the denial message names the root when only the case differs. The built-in denylist still folds case on macOS.
+
 ### Bundled Deno version bumped to 2.9.6
 
 The Deno binary dicode downloads and runs tasks with moves from 2.3.3 to
