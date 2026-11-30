@@ -1004,6 +1004,12 @@ func TestValidate_AllowedRootsOrderIndependent(t *testing.T) {
 	if err != nil && strings.Contains(err.Error(), "allow explicitly") {
 		t.Errorf("symlinked-root denial kept the allow-explicitly suffix: %v", err)
 	}
+	withResolver(t, prefixResolver(map[string]string{"/srv/a": "/etc", "/srv/b": "/etc"}))
+	err = Validate(vol, Policy{AllowedVolumeRoots: []string{"/srv/a", "/srv/b"}})
+	if err == nil || !strings.Contains(err.Error(), `under allowed root "/srv/a" only through`) || strings.Contains(err.Error(), `"/srv/b"`) {
+		t.Errorf("two symlinked roots: expected the first root's denial, got %v", err)
+	}
+	withResolver(t, prefixResolver(map[string]string{"/srv/link": "/etc"}))
 	err = Validate(vol, Policy{AllowedVolumeRoots: []string{"/srv/link", "/srv/other"}})
 	if err == nil || !strings.Contains(err.Error(), "sensitive host path") {
 		t.Errorf("no root admits: expected the remembered denylist denial, got %v", err)

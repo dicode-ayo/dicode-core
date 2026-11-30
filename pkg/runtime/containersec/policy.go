@@ -269,9 +269,10 @@ func checkVolume(spec string, p Policy) string {
 			// A root matched only through its symlink target must not widen
 			// to a filesystem root or past the denylist.
 			if err == nil && r != "/" && within(r, resolved) {
-				if msg := checkSensitivePOSIX(src, resolved); msg != "" {
-					msg = strings.TrimSuffix(msg, " (allow explicitly with container_security.allowed_volume_roots)")
-					denied = fmt.Sprintf("%s; it is under allowed root %q only through that root's symlink target %q, so list the path itself (or a directory containing it) as a root to allow it", msg, root, r)
+				if msg, _ := sensitivePOSIX(src, resolved); msg != "" {
+					if denied == "" {
+						denied = fmt.Sprintf("%s; it is under allowed root %q only through that root's symlink target %q, so list the path itself (or a directory containing it) as a root to allow it", msg, root, r)
+					}
 					continue
 				}
 				return ""
@@ -304,15 +305,24 @@ func checkVolume(spec string, p Policy) string {
 	return ""
 }
 
+const allowExplicitHint = " (allow explicitly with container_security.allowed_volume_roots)"
+
 // checkSensitivePOSIX matches one form of a POSIX source against the
 // built-in denylist and the control-socket names.
 func checkSensitivePOSIX(src, cand string) string {
+	msg, hint := sensitivePOSIX(src, cand)
+	return msg + hint
+}
+
+// sensitivePOSIX is checkSensitivePOSIX with the allowed_volume_roots hint
+// returned separately; hint is "" when the denial can't be allowlisted.
+func sensitivePOSIX(src, cand string) (msg, hint string) {
 	key := cand
 	if hostOS == "darwin" {
 		key = strings.ToLower(cand) // APFS is case-insensitive
 	}
 	if key == "/" {
-		return fmt.Sprintf("docker.volumes source %q bind-mounts the host root filesystem (allow specific paths with container_security.allowed_volume_roots)", src)
+		return fmt.Sprintf("docker.volumes source %q bind-mounts the host root filesystem", src), " (allow specific paths with container_security.allowed_volume_roots)"
 	}
 	for _, root := range sensitiveVolumeRoots {
 		if root == "/" {
@@ -322,27 +332,27 @@ func checkSensitivePOSIX(src, cand string) string {
 			root = strings.ToLower(root)
 		}
 		if within(root, key) {
-			return fmt.Sprintf("docker.volumes source %q resolves to sensitive host path %q (allow explicitly with container_security.allowed_volume_roots)", src, cand)
+			return fmt.Sprintf("docker.volumes source %q resolves to sensitive host path %q", src, cand), allowExplicitHint
 		}
 		if within(key, root) {
-			return fmt.Sprintf("docker.volumes source %q resolves to %q, which contains sensitive host path %q (allow explicitly with container_security.allowed_volume_roots)", src, cand, root)
+			return fmt.Sprintf("docker.volumes source %q resolves to %q, which contains sensitive host path %q", src, cand, root), allowExplicitHint
 		}
 	}
 	// Control sockets relocated outside the standard dirs (e.g. a custom
 	// DOCKER_HOST socket path) are still recognizable by name.
 	if hostOS == "darwin" && darwinTmpPodmanRe.MatchString(key) {
-		return fmt.Sprintf("docker.volumes source %q resolves to or contains the podman machine socket directory (%q)", src, cand)
+		return fmt.Sprintf("docker.volumes source %q resolves to or contains the podman machine socket directory (%q)", src, cand), ""
 	}
 	if inEngineStateDir(key) {
-		return fmt.Sprintf("docker.volumes source %q resolves into a container-engine state or socket directory (%q)", src, cand)
+		return fmt.Sprintf("docker.volumes source %q resolves into a container-engine state or socket directory (%q)", src, cand), ""
 	}
 	if isEngineSocketName(path.Base(cand)) {
-		return fmt.Sprintf("docker.volumes source %q resolves to a container-runtime control socket (%q)", src, cand)
+		return fmt.Sprintf("docker.volumes source %q resolves to a container-runtime control socket (%q)", src, cand), ""
 	}
 	if hostOS == "windows" && strings.Contains(strings.ToLower(cand)+"/", "/pipe/") {
-		return fmt.Sprintf("docker.volumes source %q resolves to a named-pipe path (%q)", src, cand)
+		return fmt.Sprintf("docker.volumes source %q resolves to a named-pipe path (%q)", src, cand), ""
 	}
-	return ""
+	return "", ""
 }
 
 // darwinTmpPodmanRe matches the lower-cased macOS per-user temp dir's podman
