@@ -615,7 +615,7 @@ func TestValidate_DarwinRootCaseHint(t *testing.T) {
 	if err == nil {
 		t.Fatal("case-mismatched source admitted")
 	}
-	if want := `resolved source "/volumes/work/data/x" differs only in case from root "/Volumes/Work/data"`; !strings.Contains(err.Error(), want) {
+	if want := `resolved source "/volumes/work/data/x" is under root "/Volumes/Work/data" only when case is ignored`; !strings.Contains(err.Error(), want) {
 		t.Errorf("expected case hint %q, got %v", want, err)
 	}
 	err = Validate(&task.DockerConfig{Volumes: []string{"/srv/other:/d"}}, policy)
@@ -640,7 +640,7 @@ func TestValidate_DarwinRootCaseHintOnDenylistDenial(t *testing.T) {
 	if !strings.Contains(err.Error(), "sensitive host path") {
 		t.Errorf("expected sensitive-path denial, got %v", err)
 	}
-	if want := `differs only in case from root "/ETC"`; !strings.Contains(err.Error(), want) {
+	if want := `resolved source "/etc/hosts" is under root "/ETC" only when case is ignored`; !strings.Contains(err.Error(), want) {
 		t.Errorf("expected case hint %q, got %v", want, err)
 	}
 }
@@ -655,7 +655,7 @@ func TestValidate_DarwinRootCaseHintNamesResolvedRoot(t *testing.T) {
 	if err == nil {
 		t.Fatal("case-mismatched source admitted")
 	}
-	if want := `differs only in case from "/Data/Share" (the resolved form of root "/srv/link")`; !strings.Contains(err.Error(), want) {
+	if want := `resolved source "/data/share/x" is under "/Data/Share" (the resolved form of root "/srv/link") only when case is ignored`; !strings.Contains(err.Error(), want) {
 		t.Errorf("expected case hint %q, got %v", want, err)
 	}
 }
@@ -996,6 +996,13 @@ func TestValidate_AllowedRootsOrderIndependent(t *testing.T) {
 	err := Validate(vol, Policy{AllowedVolumeRoots: []string{"/srv/link"}})
 	if err == nil || !strings.Contains(err.Error(), "sensitive host path") {
 		t.Errorf("sensitive target through a symlinked root alone: expected denylist denial, got %v", err)
+	}
+	want := `docker.volumes source "/etc/hosts" resolves to sensitive host path "/etc/hosts"; it is under allowed root "/srv/link" only through that root's symlink target "/etc", so list the path itself (or a directory containing it) as a root to allow it`
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("symlinked-root denial: expected %q, got %v", want, err)
+	}
+	if err != nil && strings.Contains(err.Error(), "allow explicitly") {
+		t.Errorf("symlinked-root denial kept the allow-explicitly suffix: %v", err)
 	}
 	err = Validate(vol, Policy{AllowedVolumeRoots: []string{"/srv/link", "/srv/other"}})
 	if err == nil || !strings.Contains(err.Error(), "sensitive host path") {

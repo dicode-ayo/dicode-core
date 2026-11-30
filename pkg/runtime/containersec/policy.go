@@ -270,7 +270,8 @@ func checkVolume(spec string, p Policy) string {
 			// to a filesystem root or past the denylist.
 			if err == nil && r != "/" && within(r, resolved) {
 				if msg := checkSensitivePOSIX(src, resolved); msg != "" {
-					denied = msg
+					msg = strings.TrimSuffix(msg, " (allow explicitly with container_security.allowed_volume_roots)")
+					denied = fmt.Sprintf("%s; it is under allowed root %q only through that root's symlink target %q, so list the path itself (or a directory containing it) as a root to allow it", msg, root, r)
 					continue
 				}
 				return ""
@@ -288,7 +289,7 @@ func checkVolume(spec string, p Policy) string {
 			msg = fmt.Sprintf("docker.volumes source %q (resolved %q) is outside the configured container_security.allowed_volume_roots", src, resolved)
 		}
 		if caseHint != "" {
-			msg += fmt.Sprintf("; roots compare case-sensitively and the resolved source %q differs only in case from %s", resolved, caseHint)
+			msg += fmt.Sprintf("; roots compare case-sensitively and the resolved source %q is under %s only when case is ignored", resolved, caseHint)
 		}
 		return msg
 	}

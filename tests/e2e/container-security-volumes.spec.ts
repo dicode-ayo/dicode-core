@@ -69,8 +69,9 @@ test.describe('Container security: bind-mount sources', () => {
 
 test.describe('Container security: allowed_volume_roots', () => {
   test.skip(
-    process.platform !== 'linux' || !fs.existsSync('/etc/hostname') || fs.lstatSync('/etc/hostname').isSymbolicLink(),
-    'the fixtures bind-mount /etc/hostname, which must be a regular file on a Linux host',
+    process.platform !== 'linux' ||
+      ['/etc/hostname', '/etc/hosts'].some((f) => !fs.existsSync(f) || fs.lstatSync(f).isSymbolicLink()),
+    'the fixtures bind-mount /etc/hostname and /etc/hosts, which must be regular files on a Linux host',
   );
 
   let linkDir = '';
@@ -122,5 +123,6 @@ test.describe('Container security: allowed_volume_roots', () => {
     const log = await runLog(api, runID(run));
     expect(log).toContain('container security policy');
     expect(log).toContain('docker.volumes source "/etc/hosts" resolves to sensitive host path "/etc/hosts"');
+    expect(log).toContain("only through that root's symlink target");
   });
 });
