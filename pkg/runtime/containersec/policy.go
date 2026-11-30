@@ -269,9 +269,12 @@ func checkVolume(spec string, p Policy) string {
 			// A root matched only through its symlink target must not widen
 			// to a filesystem root or past the denylist.
 			if err == nil && r != "/" && within(r, resolved) {
-				if msg, _ := sensitivePOSIX(src, resolved); msg != "" {
+				if msg, hint := sensitivePOSIX(src, resolved); msg != "" {
 					if denied == "" {
-						denied = fmt.Sprintf("%s; it is under allowed root %q only through that root's symlink target %q, so list the path itself (or a directory containing it) as a root to allow it", msg, root, r)
+						denied = fmt.Sprintf("%s; it is under allowed root %q only through that root's symlink target %q", msg, root, r)
+						if hint != "" {
+							denied += ", so list the path itself (or a directory containing it) as a root to allow it"
+						}
 					}
 					continue
 				}

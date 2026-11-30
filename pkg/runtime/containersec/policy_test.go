@@ -1016,6 +1016,26 @@ func TestValidate_AllowedRootsOrderIndependent(t *testing.T) {
 	}
 }
 
+// TestValidate_SymlinkedRootEngineSocketNoAllowHint pins that an engine
+// socket reached only through a symlinked root gets no allowlist suggestion.
+func TestValidate_SymlinkedRootEngineSocketNoAllowHint(t *testing.T) {
+	withHostOS(t, "linux")
+	withResolver(t, prefixResolver(map[string]string{"/srv/link": "/opt/engine"}))
+	vol := &task.DockerConfig{Volumes: []string{"/opt/engine/docker.sock:/s"}}
+	err := Validate(vol, Policy{AllowedVolumeRoots: []string{"/srv/link"}})
+	if err == nil || !strings.Contains(err.Error(), "control socket") {
+		t.Fatalf("expected control-socket denial, got %v", err)
+	}
+	if !strings.Contains(err.Error(), `under allowed root "/srv/link" only through that root's symlink target "/opt/engine"`) {
+		t.Errorf("expected the symlinked-root explanation, got %v", err)
+	}
+	for _, bad := range []string{"list the path itself", "to allow it", "allow explicitly", "allowed_volume_roots"} {
+		if strings.Contains(err.Error(), bad) {
+			t.Errorf("engine socket denial suggests allowlisting (%q): %v", bad, err)
+		}
+	}
+}
+
 // fakeInfo is an fs.FileInfo carrying only a mode.
 type fakeInfo struct{ mode fs.FileMode }
 
