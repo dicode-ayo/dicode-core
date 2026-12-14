@@ -71,7 +71,7 @@ jobs:
       - name: Run repo-prune shell guard tests
         run: bash tasks/examples/repo-prune/prune-stale-refs.test.sh
 
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           version: "0.12.7"
 
@@ -271,7 +271,7 @@ jobs:
       pull-requests: write
     steps:
       - name: Post sticky comment
-        uses: marocchino/sticky-pull-request-comment@v3
+        uses: marocchino/sticky-pull-request-comment@v4
         with:
           header: build-artifacts
           message: |
